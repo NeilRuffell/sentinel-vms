@@ -14,6 +14,12 @@ Baseline 3ebfa7f, branch feature/mobile-camera. Apache-2.0. No production deploy
 
 Implementation b028ce1 follows the planning commit be21e63. **Blocked for merge and deployment.** The matrix below retains the original gates. A partial result means the stated checks passed and the rest of the gate is NOT RUN. No partial result counts as a pass.
 
+## Follow-up review and test candidate
+
+* Network policy commits d5eb983 and 118b465: recognize a Tailscale peer routed through tailscale0; require every potentially usable physical link to be explicitly approved and unmetered. Ambiguous links (including active USB gadget connections) block uploads. Polling is not a kernel egress guard. No real Tailscale or hardware test yet. The two published files match the isolated Go 1.23.2 harness source blobs; 29 policy/monitor cases passed with race instrumentation, using simulated OS queries and a BindToDevice compatibility shim. Full Go 1.27.1 build and e2e were not rerun.
+* Resume-offset hardening through 3097eb0: sync the staging file and camera/recordings directories before acknowledging a partial offset, including retry probes. The sync helper and four success/error tests passed three race-enabled repetitions on disposable Linux files with Go 1.23.2. The published helper/test blobs match the independently executed sources. Full recorder integration, real power-loss, and TrueNAS storage durability tests are not run.
+* Initial testing must use an isolated host, synthetic footage and new data directories. On hardware, leave archive retention at keep, and initially disable automatic archive until playback is verified. Do not migrate production data or replace the existing Pi uploader. The known deletion-ledger crash window, staging quotas, long mixed-source jobs and original acceptance failures remain open. No acceptance gate is promoted to PASS by these isolated tests.
+
 ## Implementation and test installation
 
 1. Build the web assets and Linux binary with the repository toolchain. Install matching MediaMTX and FFmpeg on an isolated Linux test host with iproute2, NetworkManager and a private writable data directory. Use only synthetic sources. Do not run two writers against one stream or reuse an existing installation's data.
