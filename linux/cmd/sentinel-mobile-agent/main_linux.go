@@ -92,7 +92,8 @@ func run() error {
 		BaseContext:func(net.Listener)context.Context{return ctx}}
 	done:=make(chan struct{})
 	go func(){defer close(done);a.Run(ctx)}()
-	go client.Run(ctx)
+	clientDone:=make(chan struct{})
+	go func(){defer close(clientDone);client.Run(ctx)}()
 	errc:=make(chan error,1)
 	go func(){
 		if tlsConfig!=nil {errc<-srv.ServeTLS(ln,"","")} else {errc<-srv.Serve(ln)}
@@ -107,6 +108,7 @@ func run() error {
 	defer cancel()
 	_ = srv.Shutdown(shutdown)
 	<-done
+	<-clientDone
 	if errors.Is(err,http.ErrServerClosed){return nil}
 	return err
 }

@@ -6,13 +6,12 @@ package recorder
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,37 +40,9 @@ type PassiveAgent struct {
 	loc *time.Location
 	scanMu sync.Mutex
 	videoSlots chan struct{}
-}
-
-func ValidatePassivePaths(data, source string) (string, string, error) {
-	if !filepath.IsAbs(data) || !filepath.IsAbs(source) {
-		return "", "", errors.New("agent data and source must be absolute directories")
-	}
-	d, err := filepath.EvalSymlinks(data)
-	if err != nil {
-		return "", "", err
-	}
-	s, err := filepath.EvalSymlinks(source)
-	if err != nil {
-		return "", "", err
-	}
-	inside := func(parent, child string) bool {
-		rel, err := filepath.Rel(parent, child)
-		return err != nil || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-	}
-	if inside(d, s) || inside(s, d) {
-		return "", "", errors.New("agent data and recording source must be disjoint")
-	}
-	for _, p := range []string{d, s} {
-		st, err := os.Stat(p)
-		if err != nil || !st.IsDir() {
-			return "", "", errors.New("agent data or recording source is not a directory")
-		}
-		if p == d && st.Mode().Perm()&0077 != 0 {
-			return "", "", errors.New("agent data directory must be private (0700)")
-		}
-	}
-	return d, s, nil
+	lastInventory map[string]bool
+	lastInventoryAt time.Time
+	lastInventoryCamera string
 }
 
 func OpenPassiveAgent(data, source, zone, serverID, version string) (*PassiveAgent, error) {
@@ -116,7 +87,7 @@ func OpenPassiveAgent(data, source, zone, serverID, version string) (*PassiveAge
 
 func (a *PassiveAgent) Close() error { return a.rec.store.DB.Close() }
 func (a *PassiveAgent) Attach(s link.Sink) { a.rec.Attach(s) }
-func (a *PassiveAgent) Replay(ctx context.Context) { a.rec.Replay(ctx) }
+func (a *PassiveAgent) Replay(ctx context.Context) { if _,ok:=a.camera();ok {a.rec.Replay(ctx)} }
 func (a *PassiveAgent) VideoTokens() *videotoken.Verifier { return a.rec.VideoTokens() }
 
 func (a *PassiveAgent) ApplyConfig(ctx context.Context, s link.Snapshot) (link.Applied,error) {
@@ -188,10 +159,11 @@ func (a *PassiveAgent) openSource() (*os.File,error) {
 	return os.NewFile(uintptr(fd),a.source),nil
 }
 
-// Scan completed markers only. The first implementation uses bounded periodic
-// discovery/reconciliation; replace the poll with marker notifications before
-// production acceptance. No video without a marker is registered.
-func (a *PassiveAgent) ReconcileMobile(ctx context.Context) {
+// Reconcile on reconnect and after missed completion notifications. No video
+// without a marker is registered. Normal discovery uses the marker watcher.
+func (a *PassiveAgent) ReconcileMobile(ctx context.Context) {a.reconcile(ctx,true)}
+
+func (a *PassiveAgent) reconcile(ctx context.Context, force bool) {
 	if !a.scanMu.TryLock() { return }
 	defer a.scanMu.Unlock()
 	cam,ok:=a.camera()
@@ -228,22 +200,15 @@ func (a *PassiveAgent) ReconcileMobile(ctx context.Context) {
 	err=rows.Err()
 	rows.Close()
 	if err!=nil || len(inv.Entries)==0 { return }
+	if !force && a.lastInventoryCamera==cam.ID && maps.Equal(a.lastInventory,inv.Entries) && time.Since(a.lastInventoryAt)<5*time.Minute {return}
 	if err:=a.rec.store.DB.QueryRowContext(ctx,"INSERT INTO onboard_revisions(camera,revision) VALUES(?,1) ON CONFLICT(camera) DO UPDATE SET revision=revision+1 RETURNING revision",cam.ID).Scan(&inv.Revision);err!=nil { return }
 	if err:=sink.Event(ctx,link.Event{ID:link.NewID(),ServerID:a.rec.ServerID,CameraID:cam.ID,Type:link.EventMobileInventory,Inventory:&inv,Time:time.Now().UnixMilli()});err!=nil {
 		slog.Warn("passive inventory refresh deferred")
+	} else {
+		a.lastInventory=inv.Entries
+		a.lastInventoryCamera=cam.ID
+		a.lastInventoryAt=time.Now()
 	}
-}
-
-type passiveReader struct { ctx context.Context; r io.Reader }
-func (r passiveReader) Read(p []byte)(int,error) {
-	if err:=r.ctx.Err();err!=nil { return 0,err }
-	return r.r.Read(p)
-}
-
-func passiveDigest(ctx context.Context,f *os.File,size int64)(string,error) {
-	h:=sha256.New()
-	if _,err:=io.CopyN(h,passiveReader{ctx,io.NewSectionReader(f,0,size)},size);err!=nil { return "",err }
-	return hex.EncodeToString(h.Sum(nil)),nil
 }
 
 func (a *PassiveAgent) register(ctx context.Context,camera string,dir *os.File,name string)(string,error) {
@@ -296,10 +261,15 @@ func (a *PassiveAgent) register(ctx context.Context,camera string,dir *os.File,n
 
 // Run has no camera, recorder, detector, retention, or MediaMTX workers.
 func (a *PassiveAgent) Run(ctx context.Context) {
-	done:=make(chan struct{})
-	go func(){defer close(done);a.runPassiveArchive(ctx)}()
-	defer func(){<-done}()
-	scan:=time.NewTicker(10*time.Second)
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func(){defer workers.Done();a.runPassiveArchive(ctx)}()
+	go func(){defer workers.Done();a.watchMarkers(ctx)}()
+	defer workers.Wait()
+	scan:=time.NewTicker(time.Minute)
+	assignment:=time.NewTicker(time.Second)
+	defer assignment.Stop()
+	lastCamera:=""
 	defer scan.Stop()
 	status:=time.NewTicker(15*time.Second)
 	defer status.Stop()
@@ -307,7 +277,11 @@ func (a *PassiveAgent) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done(): return
-		case <-scan.C: a.ReconcileMobile(ctx)
+		case <-scan.C: a.reconcile(ctx,false)
+		case <-assignment.C:
+			cam,ok:=a.camera()
+			if !ok {lastCamera="";continue}
+			if lastCamera!=cam.ID {a.ReconcileMobile(ctx);lastCamera=cam.ID}
 		case <-status.C:
 			if sink:=a.rec.currentSink();sink!=nil { sink.Status(a.Status()) }
 		}

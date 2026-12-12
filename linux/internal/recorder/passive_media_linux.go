@@ -7,7 +7,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"sentinel-linux/internal/playback"
 	"sentinel-linux/internal/videogw"
@@ -114,9 +113,7 @@ func (a *PassiveAgent) servePassive(w http.ResponseWriter,r *http.Request){
 // There is deliberately no unlink, move, chmod, or retention path here.
 func (a *PassiveAgent) archiveOne(ctx context.Context) error {
 	cam,ok:=a.camera()
-	if !ok || cam.Mobile==nil || !cam.Mobile.AutomaticArchive || cam.Mobile.Retention!="keep" ||
-		cam.Mobile.ArchiveRecorderID=="" || len(cam.Mobile.ApprovedNetworks)==0 {
-		return nil
-	}
+	if !ok || cam.Mobile==nil || !cam.Mobile.AutomaticArchive {return nil}
+	if cam.Mobile.Retention!="keep" || cam.Mobile.ArchiveRecorderID=="" || len(cam.Mobile.ApprovedNetworks)==0 {return errors.New("passive archive requires keep policy and approved networks")}
 	return a.transferPassive(ctx,cam)
 }
