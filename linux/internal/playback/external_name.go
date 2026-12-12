@@ -10,18 +10,7 @@ import (
 )
 
 // MediaMTX recordPath: %Y-%m-%d_%H-%M-%S-%f_%z.
-var externalOffsetName = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(\d{1,9})_(Z|[+-]\d{2}:?\d{2})\.mp4package playback
-
-import (
-	"errors"
-	"fmt"
-	"regexp"
-	"strconv"
-	"strings"
-	"time"
-)
-
-)
+var externalOffsetName = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(\d{1,9})_(Z|[+-]\d{2}:?\d{2})\.mp4$`)
 
 // ExternalCaptureName translates a supported external MediaMTX basename to
 // the existing mobile protocol's UTC name without changing the source file.
