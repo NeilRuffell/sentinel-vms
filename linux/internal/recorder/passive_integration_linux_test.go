@@ -63,6 +63,8 @@ func (s *passiveTestSink) UploadMobile(_ context.Context,camera,id string,offset
 func TestPassiveAgentInventoryPlaybackAndKeep(t *testing.T) {
 	ctx:=context.Background()
 	source,data:=t.TempDir(),t.TempDir()
+	// TempDir permissions are not the private agent-state contract.
+	if err:=os.Chmod(data,0700);err!=nil {t.Fatal(err)}
 	path:=filepath.Join(source,passiveTestName)
 	original:=playback.SynthSegment(400,1)
 	if err:=os.WriteFile(path,original,0600);err!=nil {t.Fatal(err)}
