@@ -53,6 +53,14 @@ The owner ran the targeted tests at 3147509. Dependencies downloaded and all thr
 
 Fixture-only fixes f0f6b8f and f28d7974: historical 2025 DST cases preserve ambiguity/nonexistent-time coverage across tzdata versions; the integration test explicitly chmods its disposable state directory to 0700. Runtime security and timestamp parser are unchanged. Independent extracted playback test harness (Go 1.23.2) passed three race-enabled repetitions plus vet; the corrected timezone-test blob matches the tested file. Full integration rerun on the owner's Go 1.27.1 machine is required. No acceptance gate promoted, no production changes.
 
+## Owner local retest: e24e127
+
+The owner supplied complete terminal output for Go 1.27.1 on Linux AMD64. The targeted `go test -v -race -count=1 -timeout 15m -run 'TestPassive|TestExternal|TestMobile' ./internal/recorder ./internal/playback ./internal/link/remote` passed all selected tests in all three packages (recorder 1.274s, playback 1.027s, remote 3.129s). The passive SQLite inventory/playback/keep integration test passed (0.18s) with synthetic media and a fake archive sink. Both prior fixture failures are resolved. `go vet ./cmd/sentinel-mobile-agent ./internal/recorder` completed successfully. CGO_ENABLED=0 Linux AMD64 and ARM64 agent builds succeeded; both ELF files are dynamically linked. Owner-reported SHA-256:
+- AMD64: 214027318c01df0883de2c26e870392e31a587784f3a496dded255d8bf62e3d7
+- ARM64: 141f5412ae780a77495e706128eecd9b9c0586707c354f98ec7f7b6b5c6c393a
+
+This is owner-executed full-repository targeted testing, not an independently executed full test suite or hardware acceptance result. No binary installation, real control-link end-to-end test of the passive agent, Pi runtime/ABI validation, dashboard build, or TrueNAS Docker verification yet. No production changes or acceptance gate promotion. Keep-only remains mandatory.
+
 ## Implementation and test installation (synthetic fixture only)
 
 Build the web assets and Linux binary with the pinned repository toolchain on an isolated build host or CI. The existing `linux/e2e/mobile.py` uses synthetic MediaMTX sources, disposable directories, loopback listeners, and the explicit managed-fixture opt-in. It is not a hardware installation procedure. Do not run a second recorder against the Pi stream, change existing MediaMTX or uploader configuration, enable deletion, or install the original managed mode on the Pi. The external-agent installation procedure is blocked until the implementation and independent tests pass.
