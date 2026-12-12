@@ -1,0 +1,135 @@
+# Mobile Camera development notes
+
+Baseline 3ebfa7f, branch feature/mobile-camera. Apache-2.0. No production deployment.
+
+## Source map and decisions
+
+* CamerasSection.CameraEditor and KindPicker submit v2_cameras.go fields. cameras.go builds recorder configurations from store/models.go. Use the real enrolled recorder as owner. Never synthesize an ID or reuse the paid phone push API in v2_phone_cameras.go.
+* Prefer the existing recording role. cmd/sentinel/controllink.go and link/remote/recording.go already enroll, renew and replay persisted snapshots on restart. Scope the device before applying a snapshot. link/recording.go resolves recording mode. MediaMTX writes local fMP4. Ordinary recorder/recordctl.go lists files for age and pressure deletion in retention.go. Keep explicit UTC onboard names outside that destructive list.
+* playback/library.go and plan.go index local files and plan fragments. recorder/recordings.go, recorder/playback.go and videogw validate read paths. server/playback.go playbackRecorder selects one recorder for a range. Mixed playback requires per-piece routing and persisted inventory, independent of the control link. Keep bookmark, event and evidence associations on camera and time (store/bookmarks.go and server/bookmarks.go).
+* v2_uploads.go and store/uploads.go stage evidence parts. recorder/import_mac.go verifies evidence imports. Ordinary archive needs its own authenticated commit and recovery semantics before device deletion can be enabled.
+* Add independent availability to operator/TimelineBar, timelineMath and shared/Timeline, preserving the viewer/usePlaybackEngine wall clock. Do not infer availability from quality or edge flags. Generate types from api/openapi.yaml when the HTTP contract changes.
+
+## Draft review status
+
+Implementation b028ce1 follows the planning commit be21e63. **Blocked for merge and deployment.** The matrix below retains the original gates. A partial result means the stated checks passed and the rest of the gate is NOT RUN. No partial result counts as a pass.
+
+## Implementation and test installation
+
+1. Build the web assets and Linux binary with the repository toolchain. Install matching MediaMTX and FFmpeg on an isolated Linux test host with iproute2, NetworkManager and a private writable data directory. Use only synthetic sources. Do not run two writers against one stream or reuse an existing installation's data.
+2. In Admin, enroll a dedicated recording server with the usual one-time token. Use the generated recording-role command with SENTINEL_ONBOARD=1 in its environment, including on subsequent service starts. For systemd set Environment=SENTINEL_ONBOARD=1 in the recording service's Service section. Keep the existing identity and data directory on restart. The recording role already supplies certificates, control snapshots, MediaMTX supervision and the video handler. A second agent would duplicate those responsibilities.
+3. Configure a trusted, reachable HTTPS video origin in the recorder's PublicURL outside loopback. Select Mobile Camera and the connected onboard device. Configure its local RTSP source. Archive defaults off, retention defaults to keep. Test playback first. Viewing and exports can use cellular data. For archive tests choose a different enrolled recorder and explicitly allow NetworkManager profile UUIDs. Use an explicitly unmetered Wi-Fi or Ethernet profile. Assumed, unknown and metered profiles fail closed. Confirm available capacity. Unverified files are protected from normal rolling deletion, so a full device can stop recording.
+4. For the automated alternative, put the built sentinel, mediamtx and ffmpeg on PATH and run python3 e2e/mobile.py from linux with disposable loopback ports 39090–39094 and 39100–39112 free. The test simulates NetworkManager responses within the test device. It is not a hardware installation procedure.
+
+## Compatibility, storage and rollback
+
+* Schema 6 adds optional mobile settings, assignment constraints and mobile_segments to management. Empty settings preserve ordinary cameras. Recorder SQLite holds the onboard ledger, inventory revisions and outbox. Keep recorder state together with its media. Mixed-version mobile peers are unverified. Upgrade all test peers together.
+* The camera UUID and recording owner stay fixed. The optional mobile API object augments the RTSP camera. The paid phone route is unchanged. OpenAPI and generated TypeScript accompany the server changes. Unknown-field behavior on old clients needs validation.
+* Identity includes camera, UTC capture time, quality and SHA-256. The completion hook queues indexed metadata. Startup, reconnect and periodic recovery supplement the hook. Turning persistent metadata off hides unavailable onboard-only spans while preserving the ledger, annotations and media. Server archive expiration clears the archive location and blocks re-upload of that identity. A retained available onboard copy may still serve playback.
+* A dedicated recording transfer uses the enrolled link and native recorder commands. Evidence uploads have different ownership and publication semantics. The receiver limits parts to 1 MiB and files to 32 GiB, checks a free-space reserve, stages privately and verifies structure, size and hash before publishing. The recorder checks the returned policy fingerprint and probes again before deletion. Power-loss durability, accumulated staging space and competing policy changes require fault tests.
+* Before a test upgrade stop writers and snapshot all databases, media and configuration together. Management creates sentinel.db.bak-<version>-<UTC time> for migration. To roll back stop test services, preserve the new state separately, restore matching prior binaries, configuration, databases and storage into clean directories, then restart and check ordinary playback. Never combine old databases with newer WAL files. The automatic database backup alone cannot recover deleted media or post-upgrade changes. No production conversion or downgrade was attempted.
+
+## Execution record
+
+Commands run from linux unless specified. Results refer to the development stage indicated. Passing tests were not all repeated on the final commit.
+
+* Baseline Go suite and build passed. Web baseline passed 660 tests. In web, npm ci, npm run gen:api, npm run test (662/662 across 66 files) and npm run build passed with the feature.
+* Feature go test ./... failed on both full runs in internal/homekit TestResetPairings at homekit_test.go:564, started=1 stopped=1. Other packages reported no failures. go test ./internal/homekit -run TestResetPairings -count=5 passed in isolation. The cause remains unresolved.
+* Targeted mobile policy, parsing, playback, network and store checks passed during implementation. go test -run 'TestMobile|TestOpensV0|TestFreshData' ./internal/server ./internal/recorder ./internal/store passed after schema changes. Early targeted race checks passed for server, recorder and playback. Store and remote had no matching race tests in that run.
+* go test -race -v -run '^TestMobileArchivePlayback$' ./internal/server passed with the stalled device fixture. Single in-process reads under race instrumentation took 8.73 ms connected, 5.06 ms disconnected (archive-only baseline), 5.21 ms stalled. Zero device command/video calls for the stalled archive read and clip. These samples are not LAN benchmarks.
+* python3 e2e/mobile.py passed with actual Sentinel processes, MediaMTX, FFmpeg, loopback mTLS and simulated network classifications. Latest publisher stop to inventory was 0.632 s. Both files decoded. Two unavailable spans, metered refusal, matching archive hashes, keep, a short pre-delay check, deletion and two offline archive spans passed.
+* An overlapping build saw the policy fingerprint change mid-edit and failed compilation. Completed builds passed. go vet ./... passed before the final long-job guard. After that guard, go test -v -run 'TestMobileArchivePlayback|TestV2ExportJob|TestExportSched' ./internal/server passed the mobile test and three export job tests. No matching scheduler test ran.
+* go build -o <temporary-output> ./cmd/sentinel passed. Final CGO_ENABLED=0 GOOS=linux GOARCH=<amd64 or arm64> go build -trimpath -o <temporary-output> ./cmd/sentinel passed for both architectures. git diff --cached --check passed for implementation. Full race suite, upstream CI, release packaging, macOS and iPhone testing were not run.
+
+## Mandatory acceptance matrix
+
+| ID | Result | Evidence and outstanding work |
+|---|---|---|
+| M01 | PASS | Server-rendered mobile-only controls, fixed/phone exclusions, defaults, API create/edit/read and assignment checks passed. Interactive browser walkthrough outstanding. |
+| M02 | PARTIAL | Real enrollment, operator denial and foreign registration/upload rejection passed. Test revocation during use, renewal, stolen credentials and all media scopes. |
+| M03 | PARTIAL | Restarted onboard without management and decoded both files. Physically isolate WAN and test long-duration recording and capacity exhaustion. |
+| M04 | PARTIAL | Loopback registration timing above. Measure actual close to rendered timeline on healthy LAN and verify automatic refresh. |
+| M05 | PARTIAL | Two files after restart and idempotent re-registration passed. Inject failed listings, stale revisions, missed hooks and large backlogs. Reconciliation stops above 50,000 active entries. |
+| M06 | PARTIAL | Archive-off local recording, playback and preserved files passed. Instrument idle traffic and prolonged disabled operation. |
+| M07 | PARTIAL | Wi-Fi/Ethernet allowlist, unknown, guessed, wrong profile, VPN, cellular and metered decisions tested. Switch real route and metering mid-part. |
+| M08 | PARTIAL | Offset probe at 1,024 bytes and resume passed. Kill and restart each endpoint during transfer, including network interruption. |
+| M09 | PARTIAL | Corrupt payload rejected and partial hidden. Exhaust quota/disk, inject sync errors, verify original survives. Aggregate staging quota and stale-part cleanup remain open. |
+| M10 | PARTIAL | Repeated probe returned identical commit. Drop real ACK, race conflicting publication and crash between file, database and acknowledgment. |
+| M11 | PARTIAL | Keep, no early deletion during brief observation and immediate verified deletion passed. Test actual delay expiry, restart, policy races, archive expiry and crash around unlink. |
+| M12 | PARTIAL | Three spans, two discontinuities, init and media pieces in both directions passed. Exercise actual player gap seeking and continuous decoding across transitions. |
+| M13 | PARTIAL | Offline labels, hash, stalled-source latency and archive-only export passed. Verify player seeks under real transport stalls and archive loss. |
+| M14 | NOT RUN | Disconnect was tested between requests. Interrupt active playback, reconnect and check position, refresh and gap recovery. |
+| M15 | PARTIAL | Archive preferred with device file removed. Exercise pre-commit cached URLs after handoff, automatic browser refresh, fallback on missing archive and cache invalidation. |
+| M16 | PARTIAL | Bookmark camera and time survived handoff/disconnect. Verify event, ALPR, evidence and bookmark continuity across restarts and reconnect. No new onboard ALPR claimed. |
+| M17 | FAIL | Mixed clip decoded, JPEG returned, evidence verified and unavailable range rejected. Long and scheduled jobs require one recorder and reject mixed ranges. Complete multi-recorder jobs and validate masks, audit and evidence across restart. |
+| M18 | PARTIAL | UTC fractional forms, DST, misleading mtime, malformed names and duplicate replay checked. Exercise overlaps, conflicting timestamps, clock jumps and actual device filenames. |
+| M19 | FAIL | Full Go suite failure above. Verify realistic populated v5 upgrade, rollback, legacy modes and clients. |
+| M20 | PARTIAL | Foreign owner, invalid policy, traversal names, corrupt media and duplicate replay checked. Add adversarial metadata, symlinks, redaction, concurrency, exhaustion and revocation tests. |
+| M21 | PARTIAL | Linux AMD64/ARM64 and web built. Official release bundle, upstream CI, Apple clients and physical ARM64 execution remain outstanding. |
+
+Additional limitations include single-camera full-resolution onboard operation, generic pause reporting, unverified direct HTTPS deployment and limited inventory windows (10,000 entries or 64 MiB of index data). Validate real Pi completion hooks, storage health, low-resolution compatibility, operator failure messages and legacy footage migration in isolation before any rollout decision.
+
+## Changed files
+
+Implementation paths relative to the repository root, grouped by the existing package layout.
+
+- linux/api/openapi.yaml
+- linux/cmd/sentinel/main.go
+- linux/e2e/mobile.py
+- linux/internal/link/messages.go
+- linux/internal/link/mobile.go
+- linux/internal/link/remote/management.go
+- linux/internal/link/remote/mobile.go
+- linux/internal/link/remote/mobile_linux.go
+- linux/internal/link/remote/mobile_linux_test.go
+- linux/internal/link/remote/mobile_other.go
+- linux/internal/link/remote/recording.go
+- linux/internal/media/mediamtx.go
+- linux/internal/playback/clip.go
+- linux/internal/playback/fmp4.go
+- linux/internal/playback/library.go
+- linux/internal/playback/plan.go
+- linux/internal/recorder/commands.go
+- linux/internal/recorder/mobile.go
+- linux/internal/recorder/mobile_archive.go
+- linux/internal/recorder/mobile_test.go
+- linux/internal/recorder/mobile_transfer.go
+- linux/internal/recorder/playback.go
+- linux/internal/recorder/recorder.go
+- linux/internal/recorder/recordings.go
+- linux/internal/recorder/retention.go
+- linux/internal/recorder/store.go
+- linux/internal/server/cameras.go
+- linux/internal/server/export_jobs.go
+- linux/internal/server/mobile.go
+- linux/internal/server/mobile_archive.go
+- linux/internal/server/mobile_archive_test.go
+- linux/internal/server/mobile_export.go
+- linux/internal/server/mobile_playback.go
+- linux/internal/server/mobile_test.go
+- linux/internal/server/playback.go
+- linux/internal/server/recorders.go
+- linux/internal/server/server.go
+- linux/internal/server/sink.go
+- linux/internal/server/topics.go
+- linux/internal/server/v2_cameras.go
+- linux/internal/server/v2_events.go
+- linux/internal/server/v2_evidence.go
+- linux/internal/server/v2_servers.go
+- linux/internal/server/v2_video.go
+- linux/internal/server/v2_views.go
+- linux/internal/store/migrate.go
+- linux/internal/store/mobile.go
+- linux/internal/store/models.go
+- linux/internal/videogw/videogw.go
+- linux/web/src/admin/CamerasSection.tsx
+- linux/web/src/admin/MobileFields.test.tsx
+- linux/web/src/admin/MobileFields.tsx
+- linux/web/src/api/v2.d.ts
+- linux/web/src/operator/Playback.tsx
+- linux/web/src/operator/TimelineBar.tsx
+- linux/web/src/operator/timelineMath.ts
+- linux/web/src/shared/RecordingSource.tsx
+- linux/web/src/shared/Timeline.tsx
+- linux/web/src/shared/events.ts
+- linux/web/src/shared/recordingSource.css
