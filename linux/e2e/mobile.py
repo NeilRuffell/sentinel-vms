@@ -67,7 +67,8 @@ def onboard(*args):
     return start("device", "sentinel", "-role", "recording", "-data", str(root / "device"),
                  "-listen", "127.0.0.1:39092", "-management", "https://127.0.0.1:39091",
                  "-video-url", "http://127.0.0.1:39092", "-webrtc-port", "0", *args,
-                 PATH=str(root) + os.pathsep + os.environ["PATH"], SENTINEL_ONBOARD="1", SENTINEL_MEDIAMTX_PORTS="39100,39101,39102")
+                 PATH=str(root) + os.pathsep + os.environ["PATH"], SENTINEL_ONBOARD="1",
+                 SENTINEL_MANAGED_ONBOARD_FIXTURE="1", SENTINEL_MEDIAMTX_PORTS="39100,39101,39102")
 
 
 def publish():
