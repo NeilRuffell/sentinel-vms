@@ -27,15 +27,24 @@ var (
 // inside a 15-minute fragmented file without an index, and a segment that is
 // still being recorded is cut at its last complete fragment.
 func writeRuns(lib *Library, cameraID string, p Plan, dir string) ([]string, error) {
+	return writeRunsContext(context.Background(),lib,cameraID,p,dir)
+}
+
+func writeRunsContext(ctx context.Context, lib *Library, cameraID string, p Plan, dir string) ([]string, error) {
 	var names []string
 	for i, r := range p.Runs {
-		if lib.WriteRun != nil {
+		if err := ctx.Err(); err != nil { return nil,err }
+		if lib.WriteRun != nil || lib.WriteRunContext != nil {
 			name := fmt.Sprintf("part-%03d.mp4", i)
 			dst, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			if err != nil {
 				return nil, err
 			}
-			err = lib.WriteRun(dst, r)
+			if lib.WriteRunContext != nil {
+				err = lib.WriteRunContext(ctx,dst,r)
+			} else {
+				err = lib.WriteRun(dst,r)
+			}
 			if cerr := dst.Close(); err == nil {
 				err = cerr
 			}
@@ -170,7 +179,7 @@ func Snapshot(ctx context.Context, ffmpeg string, lib *Library, cameraID string,
 		return nil, ErrNoRecording
 	}
 	p.Runs, p.Spans = p.Runs[:1], p.Spans[:1]
-	names, err := writeRuns(lib, cameraID, p, workDir)
+	names, err := writeRunsContext(ctx, lib, cameraID, p, workDir)
 	if err != nil {
 		return nil, err
 	}

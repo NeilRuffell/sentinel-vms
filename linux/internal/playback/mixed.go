@@ -158,7 +158,7 @@ func normalizeMixed(ctx context.Context, ffmpeg string, lib *Library, cameraID s
 	if w == 0 || h == 0 {
 		return nil, false, nil
 	}
-	parts, err := writeRuns(lib, cameraID, p, workDir)
+	parts, err := writeRunsContext(ctx, lib, cameraID, p, workDir)
 	if err != nil {
 		return nil, false, err
 	}

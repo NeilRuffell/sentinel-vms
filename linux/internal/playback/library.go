@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -19,6 +20,9 @@ type Library struct {
 	// WriteRun, when present, supplies a complete export run via the video
 	// plane rather than opening a local file.
 	WriteRun func(io.Writer, Run) error
+	// WriteRunContext additionally inherits each native export piece's
+	// deadline. Prefer it for network reads.
+	WriteRunContext func(context.Context, io.Writer, Run) error
 
 	Root string         // <data>/recordings
 	Loc  *time.Location // time zone of the file names; nil = time.Local

@@ -171,7 +171,19 @@ func TestMobileArchivePlayback(t *testing.T) {
 	args := link.ExportArgs{CameraID: id, From: ms(start), To: ms(start.Add(14 * time.Second))}
 	// A long job must now combine sources centrally, never dispatch a
 	// recorder-only command that would silently omit onboard footage.
-	code, job := v2Call(t,h,"POST","/api/v2/export-jobs",admin,jobBody(id,start,start.Add(14*time.Second),"download"))
+	// A fourth run 31 minutes earlier forces a second native long-export
+	// chunk without generating half an hour of test footage.
+	early := start.Add(-31*time.Minute)
+	earlyName := early.Format("20060102-150405")+"-123456Z.mp4"
+	data,err := os.ReadFile(filepath.Join(dir,names[0]))
+	if err!=nil {t.Fatal(err)}
+	if err:=os.WriteFile(filepath.Join(dir,earlyName),data,0600);err!=nil {t.Fatal(err)}
+	earlyIndex,err:=playback.ReadIndex(bytes.NewReader(data),int64(len(data)))
+	if err!=nil {t.Fatal(err)}
+	earlySegment:=link.MobileSegment{Name:earlyName,StartNS:early.UnixNano(),Size:int64(len(data)),Digest:fmt.Sprintf("%x",sha256.Sum256(data)),DurationNS:int64(earlyIndex.Duration()),Fragments:earlyIndex.Fragments}
+	earlySegment.ID=earlySegment.Identity(id)
+	if err:=s.Store.RegisterMobileSegment(ctx,"device",id,earlySegment);err!=nil {t.Fatal(err)}
+	code, job := v2Call(t,h,"POST","/api/v2/export-jobs",admin,jobBody(id,early,start.Add(14*time.Second),"download"))
 	if code != 201 { t.Fatalf("mixed long job start: %d %v",code,job) }
 	waitJobs(t,s)
 	_,job = v2Call(t,h,"GET","/api/v2/export-jobs/"+job["taskId"].(string),admin,"")
@@ -180,9 +192,23 @@ func TestMobileArchivePlayback(t *testing.T) {
 	if dl.Code!=200 || dl.Header().Get("X-Content-SHA256")=="" { t.Fatalf("long download: %d",dl.Code) }
 	sum:=fmt.Sprintf("%x",sha256.Sum256(dl.Body.Bytes()))
 	if dl.Header().Get("X-Content-SHA256")!=sum {t.Fatal("long download checksum mismatch")}
-	longDecode:=exec.Command("ffmpeg","-v","error","-xerror","-i","pipe:0","-f","null","-")
+	longDecode:=exec.Command("ffmpeg","-v","error","-xerror","-i","pipe:0","-map","0:v:0","-f","framemd5","-")
 	longDecode.Stdin=bytes.NewReader(dl.Body.Bytes())
-	if b,err:=longDecode.CombinedOutput();err!=nil { t.Fatalf("long export decode: %s %v",b,err) }
+	decoded,err:=longDecode.CombinedOutput()
+	if err!=nil {t.Fatalf("long export decode: %s %v",decoded,err)}
+	frames:=0
+	for _,line:=range strings.Split(string(decoded),"\n") {
+		if strings.TrimSpace(line)!="" && !strings.HasPrefix(line,"#") {frames++}
+	}
+	// Four 40-frame runs. Small boundary tolerance, never allow a whole
+	// run to vanish. A mere decodable output is insufficient.
+	if frames<156 || frames>164 {t.Fatalf("long export lost or repeated footage: %d frames",frames)}
+	code,job=v2Call(t,h,"POST","/api/v2/export-jobs",admin,jobBody(id,early,start.Add(14*time.Second),"evidence"))
+	if code!=201 {t.Fatalf("long evidence start: %d %v",code,job)}
+	waitJobs(t,s)
+	_,job=v2Call(t,h,"GET","/api/v2/export-jobs/"+job["taskId"].(string),admin,"")
+	if job["state"]!="done" {t.Fatalf("long evidence job: %v",job)}
+	if code,v:=v2Call(t,h,"POST","/api/v2/evidence/"+job["evidenceId"].(string)+"/verify",admin,"");code!=200 || v["ok"]!=true {t.Fatal(code,v)}
 	clip, _, res, err := s.mobileCut(ctx, cam, args, false)
 	if err != nil {
 		t.Fatal(err)
@@ -215,6 +241,7 @@ func TestMobileArchivePlayback(t *testing.T) {
 	}
 	t.Log("connected archive read", time.Since(before))
 	s.ConnectRecorder("device", nil)
+	if code,_:=v2Call(t,h,"POST","/api/v2/export-jobs",admin,jobBody(id,early,start.Add(14*time.Second),"download"));code==201 {t.Fatal("accepted incomplete long export with onboard offline")}
 	before = time.Now()
 	if !bytes.Equal(get(fileURL), archive) {
 		t.Fatal("offline archive hash mismatch")

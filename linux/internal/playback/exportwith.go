@@ -151,7 +151,7 @@ func ExportWith(ctx context.Context, ffmpeg string, lib *Library, cameraID strin
 	if err != nil {
 		return err
 	}
-	names, err := writeRuns(lib, cameraID, p, workDir)
+	names, err := writeRunsContext(ctx, lib, cameraID, p, workDir)
 	if err != nil {
 		return err
 	}

@@ -43,9 +43,20 @@ func (s *Server) mobileCutWith(ctx context.Context, cam *store.Camera, a link.Ex
 	if !to.After(from) || to.Sub(from) > limit {
 		return nil, nil, result, inputError{"invalid mobile export window"}
 	}
-	plan, _, err := s.mobilePlan(ctx, cam, from, to)
+	// Export cannot hide a known unavailable segment even if the operator
+	// disabled offline metadata display. Check the exact plan snapshot too,
+	// since the device may reconnect between the plan and source check.
+	exportCam := *cam
+	policy := *cam.Mobile
+	persist := true
+	policy.PersistentMetadata = &persist
+	exportCam.Mobile = &policy
+	plan, timeline, err := s.mobilePlan(ctx, &exportCam, from, to)
 	if err != nil {
 		return nil, nil, result, err
+	}
+	if len(timeline.Pending) != 0 {
+		return nil,nil,result,inputError{"requested mobile footage unavailable"}
 	}
 	// Even when offline metadata display is disabled, omitted footage must
 	// not be presented as a complete export.
@@ -96,7 +107,7 @@ func (s *Server) mobileCutWith(ctx context.Context, cam *store.Camera, a link.Ex
 		// disk preflight and chunk-by-chunk temporary files.
 		remaining = 64 << 30
 	}
-	lib.WriteRun = func(dst io.Writer, run playback.Run) error {
+	lib.WriteRunContext = func(ctx context.Context, dst io.Writer, run playback.Run) error {
 		fetch := func(url string) error {
 			if run.File.Low {
 				url += "&tier=low"
