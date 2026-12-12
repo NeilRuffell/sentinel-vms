@@ -44,3 +44,21 @@ jobs:
         run: |
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/sentinel
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/sentinel
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/sentinel-mobile-agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/sentinel-mobile-agent
+      - name: Build mobile test artifacts
+        if: github.ref == 'refs/heads/feature/mobile-camera'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mobile-test"
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "$RUNNER_TEMP/mobile-test/sentinel-$arch" ./cmd/sentinel
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "$RUNNER_TEMP/mobile-test/sentinel-mobile-agent-$arch" ./cmd/sentinel-mobile-agent
+          done
+          (cd "$RUNNER_TEMP/mobile-test" && sha256sum sentinel-* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/feature/mobile-camera'
+        with:
+          name: mobile-test-${{ github.sha }}
+          path: ${{ runner.temp }}/mobile-test/
+          if-no-files-found: error
+          retention-days: 7
