@@ -1,9 +1,12 @@
 """Disposable real-process passive mobile agent smoke test.
 
 Requires built sentinel, sentinel-mobile-agent and ffmpeg (with libx264).
-No MediaMTX process, external camera, production paths or network transfers.
 The source writer creates real encoded fMP4 and the existing .complete marker.
+Optional --archive uses one all-role server and its local archive, requires
+MediaMTX and iproute2, and simulates NetworkManager only inside the agent.
+No production paths or camera connections.
 """
+import argparse
 import datetime as dt
 import hashlib
 import json
@@ -29,10 +32,11 @@ processes = []
 token = ""
 
 
-def start(name, *args):
+def start(name, *args, **overrides):
     env = {k: v for k, v in os.environ.items() if not k.startswith("SENTINEL_")}
     # Do not inherit a proxy for the isolated local connection.
     env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1,localhost"
+    env.update(overrides)
     with (root / (name + ".log")).open("ab") as log:
         p = subprocess.Popen(args, env=env, stdout=log, stderr=log)
     processes.append(p)
@@ -62,18 +66,19 @@ def wait(check, label, timeout=90):
     raise RuntimeError("timeout: " + label)
 
 
-def api(path, body=None):
+def api(path, body=None, method=None):
     req = Request(HOST + "/api/" + path,
                   None if body is None else json.dumps(body).encode(),
-                  {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+                  {"Content-Type": "application/json", "Authorization": "Bearer " + token}, method=method)
     with urlopen(req, timeout=10) as response:
         return json.loads(response.read() or "{}")
 
 
 def management():
-    p = start("server", "sentinel", "-role", "management", "-data", str(root / "ms"),
+    p = start("server", "sentinel", "-role", "all" if archive_mode else "management", "-data", str(root / "ms"),
               "-listen", "127.0.0.1:39090", "-control-listen", "127.0.0.1:39091",
-              "-control-hosts", "127.0.0.1", "-webrtc-port", "0")
+              "-control-hosts", "127.0.0.1", "-webrtc-port", "0",
+              SENTINEL_MEDIAMTX_PORTS="39100,39101,39102,39103")
     def ready():
         if p.poll() is not None:
             raise RuntimeError("management process exited")
@@ -85,7 +90,8 @@ def management():
 def agent(*args):
     return start("agent", "sentinel-mobile-agent", "-data", str(root / "agent"),
                  "-source", str(root / "source"), "-listen", "127.0.0.1:39092",
-                 "-management", CONTROL, "-video-url", VIDEO, *args)
+                 "-management", CONTROL, "-video-url", VIDEO, *args,
+                 PATH=str(root / "agent-tools") + os.pathsep + os.environ["PATH"] if archive_mode else os.environ["PATH"])
 
 
 def footage(at):
@@ -159,11 +165,19 @@ def verify_playback(camera, recordings, window):
 
 def run():
     global token
-    for port in (39090, 39091, 39092):
+    ports = (39090, 39091, 39092) + ((39100, 39101, 39102, 39103) if archive_mode else ())
+    for port in ports:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", port))
     for name in ("source", "agent"):
         (root / name).mkdir(mode=0o700)
+    if archive_mode:
+        tools = root / "agent-tools"
+        tools.mkdir(mode=0o700)
+        (tools / "metered").write_text("yes\n")
+        nm = tools / "nmcli"
+        nm.write_text('#!/bin/sh\nprintf "ethernet\\n84c49eb4-7813-4b43-a908-e5643d83ba29\\n"\ncat "$(dirname "$0")/metered"\n')
+        nm.chmod(0o700)
     ms = management()
     auth = {"name": "testowner", "password": secrets.token_urlsafe(24)}
     api("v1/setup", auth)
@@ -216,10 +230,63 @@ def run():
         assert p.with_name(p.name + ".complete").is_file()
     assert len(list((root / "source").iterdir())) == 4, "source tree modified"
     print("Offline replay, restart, deduplication and source preservation passed", flush=True)
+    if archive_mode:
+        verify_archive(camera, [first, second], window, device, connected)
+
+
+def verify_archive(camera, recordings, window, device, connected):
+    network = "84c49eb4-7813-4b43-a908-e5643d83ba29"
+    policy = {"automaticArchive": True, "archiveRecorderId": "local",
+              "approvedNetworks": [network], "retention": "keep"}
+    api("v2/cameras/" + camera, {"mobile": policy}, "PATCH")
+
+    def attempted():
+        with sqlite3.connect(root / "agent" / "recorder.db") as db:
+            return db.execute("SELECT count(*) FROM onboard_files WHERE last_attempt>0").fetchone()[0]
+
+    def committed():
+        with sqlite3.connect(root / "ms" / "sentinel.db") as db:
+            return db.execute("SELECT count(*) FROM mobile_segments WHERE camera_id=? AND archive_recorder_id='local' AND committed_at IS NOT NULL",
+                              (camera,)).fetchone()[0]
+
+    archive = root / "ms" / "recordings" / camera
+    wait(attempted, "metered archive attempt")
+    time.sleep(4)
+    assert committed() == 0, "metered upload committed"
+    assert not archive.exists() or not list(archive.iterdir()), "metered upload reached archive"
+    print("Simulated metered network denied before staging", flush=True)
+
+    (root / "agent-tools" / "metered").write_text("no\n")
+    wait(lambda: committed() == len(recordings), "verified local archive", timeout=120)
+
+    def acknowledged():
+        with sqlite3.connect(root / "agent" / "recorder.db") as db:
+            return db.execute("SELECT count(*) FROM onboard_files WHERE committed>0").fetchone()[0]
+
+    wait(lambda: acknowledged() == len(recordings), "durable agent acknowledgment")
+    for p, name, digest in recordings:
+        assert hashlib.sha256((archive / name).read_bytes()).hexdigest() == digest
+        assert hashlib.sha256(p.read_bytes()).hexdigest() == digest
+        assert p.with_name(p.name + ".complete").is_file()
+    assert not list(archive.glob(".*.part")), "staging file remains"
+    print("Actual mTLS archive, local publication, matching hashes and keep policy passed", flush=True)
+
+    stop(device)
+    wait(lambda: not connected(), "agent disconnected")
+    verify_playback(camera, recordings, window)
+    timeline = api(f"v2/cameras/{camera}/timeline?" + window)
+    assert len(timeline["spans"]) >= len(recordings) and not timeline["pending"], timeline
+    assert all(s["location"] == "archive" for s in timeline["spans"]), timeline
+    assert len(list((root / "source").iterdir())) == 2 * len(recordings)
+    print("Archive-only native playback and timeline passed with agent offline", flush=True)
 
 
 if __name__ == "__main__":
-    for command in ("sentinel", "sentinel-mobile-agent", "ffmpeg"):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", action="store_true", help="also test local archive and metered policy")
+    archive_mode = parser.parse_args().archive
+    required = ("sentinel", "sentinel-mobile-agent", "ffmpeg") + (("mediamtx", "ip") if archive_mode else ())
+    for command in required:
         if not shutil.which(command):
             sys.exit("Missing executable: " + command)
     root = Path(tempfile.mkdtemp(prefix="sentinel-passive-e2e-"))
