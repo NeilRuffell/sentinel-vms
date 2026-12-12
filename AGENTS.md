@@ -2,6 +2,12 @@
 
 Read [MOBILE_CAMERA_SPEC.md](MOBILE_CAMERA_SPEC.md), [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), [CONTRIBUTING.md](CONTRIBUTING.md) and the relevant upstream architecture and API docs before changing application code. This is a native, general-purpose mobile recording feature, not a project-specific storage workaround.
 
+## Binding owner clarification: external recording appliance
+
+The Pi already records successfully with its own MediaMTX configuration. TrueNAS runs the only Sentinel VMS. The production-intended onboard component must be a lightweight passive integration agent, built from existing Sentinel protocol, authentication, fMP4 indexing, inventory, media and transfer code. It must never launch/supervise MediaMTX, write its configuration, control the camera, start continuous live reads, run VMS analytics, move/rename recordings, or apply management-supplied recording directory or retention sweeps. Local operator configuration alone determines the permitted source directory and stream path. No symlinks, mount workarounds or duplicate recording trees. Keep the original MediaMTX process, capture timestamps and recording data unchanged. A narrowly scoped completion notification may be added only with separate deployment approval. Automatic deletion must stay disabled for the first tests; no deletion before verified durable archive and explicitly approved retention. Existing uploader remains untouched until migration is approved.
+
+The historical managed onboard mode is retained solely as an explicitly opted-in loopback synthetic test fixture. Do not deploy it to the Pi. Its acceptance results do not validate the passive agent. Read the external-agent correction in MOBILE_CAMERA_SPEC.md, IMPLEMENTATION_PLAN.md and MOBILE_CAMERA_PROGRESS.md before developing or installing anything. This clarification supersedes earlier suggestions to deploy the managed recording role.
+ 
 ## Mandatory rules
 
 - Work on `feature/mobile-camera` in the fork, never directly on upstream or main. Inspect the actual checked-out source and upstream changes; the planning baseline is 3ebfa7f365638677d70c1df7de591ccecdc6f691. Do not downgrade to the production 3.6.1 revision merely to match earlier experiments.
