@@ -6,6 +6,8 @@ import (
 )
 
 func TestExternalCaptureName(t *testing.T) {
+	// Use historical DST dates so tzdata updates cannot change the expected
+	// offset or remove a transition (Vancouver ended seasonal changes in 2026).
 	pacific, err := time.LoadLocation("America/Vancouver")
 	if err != nil {
 		t.Fatal(err)
@@ -22,15 +24,15 @@ func TestExternalCaptureName(t *testing.T) {
 		{"20261211-123456-123456Z.mp4", nil, "20261211-123456-123456000Z.mp4"},
 		{"20261211-123456.1Z.mp4", pacific, "20261211-123456-100000000Z.mp4"},
 		{"20261211-123456-123456.mp4", time.UTC, "20261211-123456-123456000Z.mp4"},
-		{"20261211-123456-123456.mp4", pacific, "20261211-203456-123456000Z.mp4"},
-		{"20260711-123456-123456.mp4", pacific, "20260711-193456-123456000Z.mp4"},
+		{"20251211-123456-123456.mp4", pacific, "20251211-203456-123456000Z.mp4"},
+		{"20250711-123456-123456.mp4", pacific, "20250711-193456-123456000Z.mp4"},
 		{"20261101-013000-1Z.mp4", pacific, "20261101-013000-100000000Z.mp4"},
-		{"20261101-003000-1.mp4", pacific, "20261101-073000-100000000Z.mp4"},
-		{"20261101-023000-1.mp4", pacific, "20261101-103000-100000000Z.mp4"},
-		{"20261101-013000-1.mp4", pacific, ""},  // repeated hour
-		{"20260308-023000-1.mp4", pacific, ""},  // skipped hour
-		{"20260405-014500-1.mp4", lordHowe, ""}, // repeated half-hour
-		{"20261004-021500-1.mp4", lordHowe, ""}, // skipped half-hour
+		{"20251102-003000-1.mp4", pacific, "20251102-073000-100000000Z.mp4"},
+		{"20251102-023000-1.mp4", pacific, "20251102-103000-100000000Z.mp4"},
+		{"20251102-013000-1.mp4", pacific, ""},  // repeated hour
+		{"20250309-023000-1.mp4", pacific, ""},  // skipped hour
+		{"20250406-014500-1.mp4", lordHowe, ""}, // repeated half-hour
+		{"20251005-021500-1.mp4", lordHowe, ""}, // skipped half-hour
 		{"20261211-123456-123456.mp4", nil, ""}, // timezone unknown
 		{"20261211-123456-1234567890.mp4", time.UTC, ""},
 		{"20261211-123456-1234567890Z.mp4", nil, ""},
