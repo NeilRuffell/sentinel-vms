@@ -1,0 +1,122 @@
+package recorder
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"sentinel-linux/internal/playback"
+	"sentinel-linux/internal/videogw"
+)
+
+type passiveMedia struct {
+	dir *os.File
+	record *playback.ExternalRecording
+	index *playback.Index
+	size int64
+	digest string
+	id string
+}
+
+func (m *passiveMedia) close(){m.record.File.Close();m.dir.Close()}
+
+// Reopen the actual original under the trusted directory. Verify the immutable
+// identity before serving it; never accept a caller-supplied local filename.
+func (a *PassiveAgent) openVerified(ctx context.Context,camera,name string)(*passiveMedia,error) {
+	if current,ok:=a.camera();!ok || current.ID!=camera || !videogw.ValidSegmentName(name) || !strings.HasSuffix(name,"Z.mp4") {
+		return nil,errors.New("unknown passive recording")
+	}
+	m:=&passiveMedia{}
+	var source string
+	if err:=a.rec.store.DB.QueryRowContext(ctx,"SELECT f.id,f.size,f.digest,p.source_name FROM onboard_files f JOIN passive_files p ON p.id=f.id WHERE f.camera=? AND f.name=? AND f.removed=0",camera,name).Scan(&m.id,&m.size,&m.digest,&source);err!=nil {
+		return nil,err
+	}
+	dir,err:=a.openSource()
+	if err!=nil { return nil,err }
+	m.dir=dir
+	f,err:=playback.OpenExternalRecording(dir,source,a.loc)
+	if err!=nil { dir.Close();return nil,err }
+	m.record=f
+	ok:=false
+	defer func(){if !ok {m.close()}}()
+	st,err:=f.File.Stat()
+	if err!=nil || st.Size()!=m.size || f.CanonicalName!=name { return nil,errors.New("external recording changed") }
+	m.index,err=playback.ReadIndex(f.File,m.size)
+	if err!=nil || !m.index.Complete(m.size) || !playback.ValidInventoryIndex(m.index.Fragments,m.size,m.index.Duration()) {
+		return nil,errors.New("external recording incomplete")
+	}
+	digest,err:=passiveDigest(ctx,f.File,m.size)
+	if err!=nil || digest!=m.digest { return nil,errors.New("external recording digest changed") }
+	if err:=f.Recheck(dir);err!=nil { return nil,err }
+	if current,ok:=a.camera();!ok || current.ID!=camera {return nil,errors.New("passive assignment changed")}
+	ok=true
+	return m,nil
+}
+
+// Only these native playback routes are exposed. The caller must mount the
+// existing remote.VideoPlane token gateway, never expose Video directly.
+func (a *PassiveAgent) Video() http.Handler {
+	mux:=http.NewServeMux()
+	mux.HandleFunc("GET /recordings/{id}/{file}",a.servePassive)
+	mux.HandleFunc("GET /api/v1/cameras/{id}/init/{file}",a.servePassive)
+	mux.HandleFunc("GET /api/v1/cameras/{id}/pieces/{file}",a.servePassive)
+	return mux
+}
+
+func (a *PassiveAgent) servePassive(w http.ResponseWriter,r *http.Request){
+	if r.URL.Query().Get("tier")=="low" {http.NotFound(w,r);return}
+	select {
+	case a.videoSlots<-struct{}{}: defer func(){<-a.videoSlots}()
+	case <-r.Context().Done():return
+	default: http.Error(w,"passive media busy",http.StatusServiceUnavailable);return
+	}
+	m,err:=a.openVerified(r.Context(),r.PathValue("id"),r.PathValue("file"))
+	if err!=nil {http.NotFound(w,r);return}
+	defer m.close()
+	w.Header().Set("Content-Type","video/mp4")
+	w.Header().Set("Cache-Control","no-store")
+	if strings.HasPrefix(r.URL.Path,"/recordings/") {
+		st,err:=m.record.File.Stat()
+		if err!=nil || m.record.Recheck(m.dir)!=nil {http.NotFound(w,r);return}
+		http.ServeContent(w,r,m.record.CanonicalName,st.ModTime(),m.record.File)
+		return
+	}
+	var b []byte
+	if strings.Contains(r.URL.Path,"/init/") {
+		if originalStream(r) {
+			b=make([]byte,m.index.InitSize)
+			_,err=m.record.File.ReadAt(b,0)
+		} else {
+			b,err=m.index.WebInit(m.record.File)
+		}
+	} else {
+		q:=r.URL.Query()
+		first,e1:=strconv.Atoi(q.Get("first"))
+		last,e2:=strconv.Atoi(q.Get("last"))
+		if e1!=nil || e2!=nil || first<0 || last<first || last>=len(m.index.Fragments) || (q.Get("key")!="0" && q.Get("key")!="1") {
+			http.Error(w,"invalid piece",http.StatusBadRequest);return
+		}
+		cut:=m.index.CutWeb
+		if originalStream(r) {cut=m.index.Cut}
+		b,err=cut(m.record.File,first,last,q.Get("key")=="1")
+	}
+	if err!=nil || m.record.Recheck(m.dir)!=nil {http.NotFound(w,r);return}
+	if current,ok:=a.camera();!ok || current.ID!=r.PathValue("id") {http.NotFound(w,r);return}
+	w.Header().Set("Content-Length",strconv.Itoa(len(b)))
+	_,_=w.Write(b)
+}
+
+// Keep-only archive using the existing enrolled mTLS transfer protocol.
+// There is deliberately no unlink, move, chmod, or retention path here.
+func (a *PassiveAgent) archiveOne(ctx context.Context) error {
+	cam,ok:=a.camera()
+	if !ok || cam.Mobile==nil || !cam.Mobile.AutomaticArchive || cam.Mobile.Retention!="keep" ||
+		cam.Mobile.ArchiveRecorderID=="" || len(cam.Mobile.ApprovedNetworks)==0 {
+		return nil
+	}
+	return a.transferPassive(ctx,cam)
+}
