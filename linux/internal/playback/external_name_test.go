@@ -1,0 +1,60 @@
+package playback
+
+import (
+	"testing"
+	"time"
+)
+
+func TestExternalCaptureName(t *testing.T) {
+	pacific, err := time.LoadLocation("America/Vancouver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lordHowe, err := time.LoadLocation("Australia/Lord_Howe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		loc  *time.Location
+		want string
+	}{
+		{"20261211-123456-123456Z.mp4", nil, "20261211-123456-123456000Z.mp4"},
+		{"20261211-123456.1Z.mp4", pacific, "20261211-123456-100000000Z.mp4"},
+		{"20261211-123456-123456.mp4", time.UTC, "20261211-123456-123456000Z.mp4"},
+		{"20261211-123456-123456.mp4", pacific, "20261211-203456-123456000Z.mp4"},
+		{"20260711-123456-123456.mp4", pacific, "20260711-193456-123456000Z.mp4"},
+		{"20261101-013000-1Z.mp4", pacific, "20261101-013000-100000000Z.mp4"},
+		{"20261101-003000-1.mp4", pacific, "20261101-073000-100000000Z.mp4"},
+		{"20261101-023000-1.mp4", pacific, "20261101-103000-100000000Z.mp4"},
+		{"20261101-013000-1.mp4", pacific, ""},  // repeated hour
+		{"20260308-023000-1.mp4", pacific, ""},  // skipped hour
+		{"20260405-014500-1.mp4", lordHowe, ""}, // repeated half-hour
+		{"20261004-021500-1.mp4", lordHowe, ""}, // skipped half-hour
+		{"20261211-123456-123456.mp4", nil, ""}, // timezone unknown
+		{"20261211-123456-1234567890.mp4", time.UTC, ""},
+		{"20261211-123456-1234567890Z.mp4", nil, ""},
+		{"20260230-123456-1Z.mp4", nil, ""},
+		{"19691231-235959-1Z.mp4", nil, ""},
+		{"25000101-000000-1Z.mp4", nil, ""},
+		{"../20261211-123456-1Z.mp4", nil, ""},
+		{"clip.mp4", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, capture, err := ExternalCaptureName(tc.name, tc.loc)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("unexpected acceptance: %s", got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+			roundtrip, ok := ParseName(got, time.UTC)
+			if !ok || !roundtrip.Equal(capture) || capture.Location() != time.UTC {
+				t.Fatalf("canonical name does not round-trip: %s %s", got, capture)
+			}
+		})
+	}
+}
