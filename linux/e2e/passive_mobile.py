@@ -5,7 +5,8 @@ The source writer creates real encoded fMP4 and the existing .complete marker.
 Optional --archive uses one all-role server and its local archive, requires
 MediaMTX and iproute2, and simulates NetworkManager only inside the agent.
 Optional --interrupt additionally stages a multipart recording and restarts
-both processes, forcibly killing the sender.
+both processes, forcibly killing the sender. --live starts an additional
+isolated MediaMTX with a synthetic RTSP publisher for real HLS decoding.
 No production paths or camera connections.
 """
 import argparse
@@ -92,7 +93,8 @@ def management():
 def agent(*args):
     return start("agent", "sentinel-mobile-agent", "-data", str(root / "agent"),
                  "-source", str(root / "source"), "-listen", "127.0.0.1:39092",
-                 "-management", CONTROL, "-video-url", VIDEO, *args,
+                 "-management", CONTROL, "-video-url", VIDEO,
+                 *(["-live-hls", "http://127.0.0.1:39111/dashcam"] if live_mode else []), *args,
                  PATH=str(root / "agent-tools") + os.pathsep + os.environ["PATH"] if archive_mode else os.environ["PATH"])
 
 
@@ -169,9 +171,82 @@ def verify_playback(camera, recordings, window):
     print("Native gateway playback decoded; originals identical; invalid token rejected", flush=True)
 
 
+def verify_live(camera):
+    config = root / "external-mediamtx.yml"
+    config.write_text("""logLevel: warn
+rtspAddress: 127.0.0.1:39110
+rtspTransports: [tcp]
+rtmp: no
+hlsAddress: 127.0.0.1:39111
+hlsVariant: lowLatency
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+webrtc: no
+srt: no
+paths:
+  dashcam:
+    source: publisher
+""")
+    mtx = start("external-mediamtx", "mediamtx", str(config))
+
+    def listening():
+        if mtx.poll() is not None:
+            raise RuntimeError("external MediaMTX exited")
+        with socket.create_connection(("127.0.0.1", 39110), timeout=1):
+            return True
+
+    wait(listening, "external MediaMTX listener")
+    publisher = start("external-publisher", "ffmpeg", "-nostdin", "-v", "error", "-re",
+                      "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10",
+                      "-an", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                      "-g", "10", "-bf", "0", "-sc_threshold", "0", "-rtsp_transport", "tcp",
+                      "-f", "rtsp", "rtsp://127.0.0.1:39110/dashcam")
+    try:
+        live = api(f"v2/cameras/{camera}/video-token", {"rights": ["live"]})["gatewayUrl"]
+        master = live + f"/live/{camera}/index.m3u8"
+
+        def playlist():
+            if publisher.poll() is not None:
+                raise RuntimeError("synthetic RTSP publisher exited")
+            p = fetch(master).decode()
+            assert p.startswith("#EXTM3U")
+            return p
+
+        p = wait(playlist, "authenticated HLS playlist", timeout=90)
+        variant = next(l for l in p.splitlines() if l and not l.startswith("#"))
+        media_url = urljoin(master, variant)
+
+        def media():
+            p = fetch(media_url).decode()
+            init = re.search(r'#EXT-X-MAP:URI="([^"]+)"', p)
+            segments = [l for l in p.splitlines() if l and not l.startswith("#")]
+            if init and segments:
+                return init.group(1), segments[-1]
+
+        init, segment = wait(media, "complete LL-HLS segment", timeout=90)
+        data = fetch(urljoin(media_url, init)) + fetch(urljoin(media_url, segment))
+        out = root / "live-decode.mp4"
+        out.write_bytes(data)
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(out),
+                        "-map", "0:v:0", "-f", "null", "-"], check=True, timeout=30)
+        playback = api(f"v2/cameras/{camera}/video-token", {"rights": ["playback"]})["gatewayUrl"]
+        try:
+            fetch(playback + f"/live/{camera}/index.m3u8")
+        except HTTPError as e:
+            assert e.code == 403, e.code
+        else:
+            raise AssertionError("playback token allowed live read")
+        print("Real external MediaMTX LL-HLS decoded through agent; playback-only token denied", flush=True)
+    finally:
+        stop(publisher)
+        stop(mtx)
+
+
 def run():
     global token
     ports = (39090, 39091, 39092) + ((39100, 39101, 39102, 39103) if archive_mode else ())
+    if live_mode:
+        ports += (39110, 39111)
     for port in ports:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", port))
@@ -203,6 +278,8 @@ def run():
     camera = api("v2/cameras", {"name": "External synthetic", "mobile": {},
                                 "rtspUrl": "rtsp://127.0.0.1:39093/unused",
                                 "recorderId": rs["id"]})["id"]
+    if live_mode:
+        verify_live(camera)
     base = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)
     first = footage(base)
     time.sleep(3)
@@ -389,10 +466,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", action="store_true", help="also test local archive and metered policy")
     parser.add_argument("--interrupt", action="store_true", help="also crash/restart during multipart archive")
+    parser.add_argument("--live", action="store_true", help="exercise actual isolated MediaMTX HLS through the agent")
     args = parser.parse_args()
+    live_mode = args.live
     interrupt_mode = args.interrupt
     archive_mode = args.archive or interrupt_mode
-    required = ("sentinel", "sentinel-mobile-agent", "ffmpeg") + (("mediamtx", "ip") if archive_mode else ())
+    required = ("sentinel", "sentinel-mobile-agent", "ffmpeg") + (("mediamtx",) if archive_mode or live_mode else ()) + (("ip",) if archive_mode else ())
     for command in required:
         if not shutil.which(command):
             sys.exit("Missing executable: " + command)
