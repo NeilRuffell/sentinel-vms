@@ -88,12 +88,14 @@ func (r *Recorder) archivePart(ctx context.Context, a link.ArchivePart) (link.Ar
 		if _, err := f.WriteAt(a.Data, a.Offset); err != nil {
 			return progress, err
 		}
-		if err := f.Sync(); err != nil {
-			return progress, err
-		}
 		progress.Offset += int64(len(a.Data))
 	}
 	if !published && progress.Offset < m.Size {
+		// A retry can observe bytes left by a failed write or sync. Never
+		// acknowledge their offset without syncing the file and directories.
+		if err := syncMobileArchiveStage(f, root.Open, a.Camera); err != nil {
+			return link.ArchiveProgress{}, err
+		}
 		return progress, nil
 	}
 	if progress.Offset != m.Size {
@@ -127,16 +129,8 @@ func (r *Recorder) archivePart(ctx context.Context, a link.ArchivePart) (link.Ar
 			return progress, err
 		}
 	}
-	for _, dir := range []string{a.Camera, "."} {
-		d, err := root.Open(dir)
-		if err != nil {
-			return progress, err
-		}
-		err = d.Sync()
-		d.Close()
-		if err != nil {
-			return progress, err
-		}
+	if err := syncMobileArchiveDirs(root.Open, a.Camera); err != nil {
+		return progress, err
 	}
 	_ = root.Remove(tmp)
 	if _, err := r.store.DB.ExecContext(ctx, `INSERT INTO mobile_archives(id,camera,name,committed) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING`, m.ID, a.Camera, m.Name, time.Now().Unix()); err != nil {
