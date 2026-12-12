@@ -150,8 +150,13 @@ func envString(key, fallback string) string {
 
 func run(listen, dataDir, role string, lo linkOptions) error {
 	onboard := os.Getenv("SENTINEL_ONBOARD") == "1"
-	if onboard && role != roleRecording {
-		return fmt.Errorf("onboard mode requires -role recording")
+	if onboard {
+		if role != roleRecording {
+			return fmt.Errorf("onboard mode requires -role recording")
+		}
+		if err := checkManagedOnboardFixture(os.Getenv("SENTINEL_MANAGED_ONBOARD_FIXTURE") == "1", listen, lo.Management, lo.VideoURL); err != nil {
+			return err
+		}
 	}
 	switch role {
 	case roleAll, roleManagement, roleRecording:
