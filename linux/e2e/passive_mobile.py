@@ -276,9 +276,18 @@ def verify_archive(camera, recordings, window, device, connected):
     verify_playback(camera, recordings, window)
     timeline = api(f"v2/cameras/{camera}/timeline?" + window)
     assert len(timeline["spans"]) >= len(recordings) and not timeline["pending"], timeline
-    assert all(s["location"] == "archive" for s in timeline["spans"]), timeline
+    # Location describes inventory, not the current transport. Keep policy
+    # retained both copies; disconnect must not erase last-known onboard
+    # inventory. The playback above succeeds with the agent stopped, proving
+    # that the archive is independently accessible.
+    assert all(s["location"] == "both" for s in timeline["spans"]), timeline
+    with sqlite3.connect(root / "ms" / "sentinel.db") as db:
+        retained = db.execute(
+            "SELECT count(*) FROM mobile_segments WHERE camera_id=? AND onboard=1 AND missing=0 AND archive_recorder_id='local' AND committed_at IS NOT NULL",
+            (camera,)).fetchone()[0]
+    assert retained == len(recordings), "disconnect changed last-known inventory"
     assert len(list((root / "source").iterdir())) == 2 * len(recordings)
-    print("Archive-only native playback and timeline passed with agent offline", flush=True)
+    print("Offline archive playback and retained two-location inventory passed", flush=True)
 
 
 if __name__ == "__main__":
