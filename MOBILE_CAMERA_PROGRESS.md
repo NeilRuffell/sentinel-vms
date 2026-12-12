@@ -47,6 +47,12 @@ New repository integration test covers completed vs unclosed/invalid synthetic f
 
 The Linux CI workflow now cross-compiles the agent and, after successful tests, uploads the AMD64/ARM64 server and agent binaries with SHA256SUMS on the feature branch. It does not publish a release or Docker image. CI execution still requires verification; no installable artifact is claimed.
 
+## Owner local build: Go 1.27.1, Linux AMD64
+
+The owner ran the targeted tests at 3147509. Dependencies downloaded and all three selected packages compiled. Network classifier/monitor, archive stage sync, mobile UTC playback, external completed-file access and passive local helpers passed. Passive integration stopped at its data-directory privacy guard (temporary test directory permissions); external-name tests failed three Vancouver expectations because updated tzdata implements BC's permanent UTC-7 after March 2026. Neither vet nor agent cross-compilation ran because the shell stopped on test failure.
+
+Fixture-only fixes f0f6b8f and f28d7974: historical 2025 DST cases preserve ambiguity/nonexistent-time coverage across tzdata versions; the integration test explicitly chmods its disposable state directory to 0700. Runtime security and timestamp parser are unchanged. Independent extracted playback test harness (Go 1.23.2) passed three race-enabled repetitions plus vet; the corrected timezone-test blob matches the tested file. Full integration rerun on the owner's Go 1.27.1 machine is required. No acceptance gate promoted, no production changes.
+
 ## Implementation and test installation (synthetic fixture only)
 
 Build the web assets and Linux binary with the pinned repository toolchain on an isolated build host or CI. The existing `linux/e2e/mobile.py` uses synthetic MediaMTX sources, disposable directories, loopback listeners, and the explicit managed-fixture opt-in. It is not a hardware installation procedure. Do not run a second recorder against the Pi stream, change existing MediaMTX or uploader configuration, enable deletion, or install the original managed mode on the Pi. The external-agent installation procedure is blocked until the implementation and independent tests pass.
