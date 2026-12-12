@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"strings"
 
 	"sentinel-linux/internal/detect"
 	"sentinel-linux/internal/link"
@@ -23,12 +24,23 @@ import (
 // mobileCut retrieves only the requested native keyframe runs, never whole
 // remote recordings. The normal export pipeline handles masks and watermarks.
 func (s *Server) mobileCut(ctx context.Context, cam *store.Camera, a link.ExportArgs, snapshot bool) (out *os.File, jpeg []byte, result link.ExportResult, err error) {
+	return s.mobileCutWith(ctx, cam, a, snapshot, "", nil)
+}
+
+// mobileCutWith uses the same native source resolution and privacy options for
+// short and long jobs. prepared is an internal local recorder export path,
+// never a path supplied by an API caller.
+func (s *Server) mobileCutWith(ctx context.Context, cam *store.Camera, a link.ExportArgs, snapshot bool, prepared string, progress func(int,int)) (out *os.File, jpeg []byte, result link.ExportResult, err error) {
 	if !s.mobileCutMu.TryLock() {
 		return nil, nil, result, errors.New("mobile export busy")
 	}
 	defer s.mobileCutMu.Unlock()
 	from, to := time.UnixMilli(a.From), time.UnixMilli(a.To)
-	if !to.After(from) || to.Sub(from) > playback.MaxClip {
+	limit := playback.MaxClip
+	if progress != nil {
+		limit = playback.MaxLongExport
+	}
+	if !to.After(from) || to.Sub(from) > limit {
 		return nil, nil, result, inputError{"invalid mobile export window"}
 	}
 	plan, _, err := s.mobilePlan(ctx, cam, from, to)
@@ -56,19 +68,43 @@ func (s *Server) mobileCut(ctx context.Context, cam *store.Camera, a link.Export
 		return nil, nil, result, err
 	}
 	masks := media.MaskRects(store.LinkZones(zones))
-	work, err := os.MkdirTemp(s.Store.DataDir(), "mobile-export-")
+	workRoot := s.Store.DataDir()
+	if progress != nil {
+		// Only one mobile cut holds mobileCutMu. Sweep scratch from previous
+		// crashed long jobs without touching the recorder's other exports.
+		workRoot = filepath.Join(workRoot, "mobile-exports-long")
+		if err := os.MkdirAll(workRoot, 0700); err != nil {
+			return nil,nil,result,err
+		}
+		entries, err := os.ReadDir(workRoot)
+		if err != nil { return nil,nil,result,err }
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), "mobile-export-") {
+				if err := os.RemoveAll(filepath.Join(workRoot,entry.Name())); err != nil { return nil,nil,result,err }
+			}
+		}
+	}
+	work, err := os.MkdirTemp(workRoot, "mobile-export-")
 	if err != nil {
 		return nil, nil, result, err
 	}
 	defer os.RemoveAll(work)
 	lib := &playback.Library{}
 	remaining := int64(4 << 30)
+	if progress != nil {
+		// Bound total materialized bytes; large jobs still use native
+		// disk preflight and chunk-by-chunk temporary files.
+		remaining = 64 << 30
+	}
 	lib.WriteRun = func(dst io.Writer, run playback.Run) error {
 		fetch := func(url string) error {
 			if run.File.Low {
 				url += "&tier=low"
 			}
-			req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+			if err := ctx.Err(); err != nil { return err }
+			reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(reqCtx, "GET", url, nil)
 			if err != nil {
 				return err
 			}
@@ -81,6 +117,11 @@ func (s *Server) mobileCut(ctx context.Context, cam *store.Camera, a link.Export
 			remaining -= int64(capture.Buf.Len())
 			if remaining < 0 {
 				return errors.New("mobile export workspace limit exceeded")
+			}
+			if progress != nil {
+				free, err := playback.FreeBytes(work)
+				if err != nil { return err }
+				if free < uint64(capture.Buf.Len()) + 256<<20 { return playback.ErrDiskSpace }
 			}
 			_, err = io.Copy(dst, &capture.Buf)
 			return err
@@ -120,7 +161,14 @@ func (s *Server) mobileCut(ctx context.Context, cam *store.Camera, a link.Export
 		opts.Masks = append(opts.Masks, [4]float64{m.X0, m.Y0, m.X1, m.Y1})
 	}
 	target := filepath.Join(work, "clip.mp4")
-	if err := playback.ExportWith(ctx, ffmpeg, lib, cam.ID, files, from, to, work, target, opts); err != nil {
+	if progress != nil {
+		// Native keyframe splitting, per-piece encoding, and concat; no
+		// new media pipeline. Work is central, never on the passive agent.
+		if err := playback.LongExport(ctx, playback.LongOptions{
+			FFmpeg:ffmpeg, Lib:lib, CameraID:cam.ID, Files:playback.OneTier(files,from,to),
+			From:from, To:to, WorkDir:work, Out:target, Export:opts, Progress:progress,
+		}); err != nil { return nil,nil,result,err }
+	} else if err := playback.ExportWith(ctx, ffmpeg, lib, cam.ID, files, from, to, work, target, opts); err != nil {
 		return nil, nil, result, err
 	}
 	f, err := os.Open(target)
@@ -135,6 +183,18 @@ func (s *Server) mobileCut(ctx context.Context, cam *store.Camera, a link.Export
 	if err != nil {
 		f.Close()
 		return nil, nil, result, err
+	}
+	if err := ctx.Err(); err != nil {
+		f.Close()
+		return nil,nil,result,err
+	}
+	if prepared != "" {
+		// Publish without replacing an existing prepared export. The
+		// recorder's usual download/adoption/expiry paths own it now.
+		if err := os.Link(target,prepared); err != nil {
+			f.Close()
+			return nil,nil,result,err
+		}
 	}
 	// The caller owns the open descriptor. The temporary pathname is removed
 	// on return, even if the client never downloads the result.

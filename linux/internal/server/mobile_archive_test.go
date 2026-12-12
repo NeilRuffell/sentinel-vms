@@ -169,9 +169,20 @@ func TestMobileArchivePlayback(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := link.ExportArgs{CameraID: id, From: ms(start), To: ms(start.Add(14 * time.Second))}
-	if _, err := s.startExportJob(exportJobParams{cameraID: id, fromMs: args.From, toMs: args.To}); err == nil || !strings.Contains(err.Error(), "one recorder") {
-		t.Fatalf("mixed long job did not reject partial export: %v", err)
-	}
+	// A long job must now combine sources centrally, never dispatch a
+	// recorder-only command that would silently omit onboard footage.
+	code, job := v2Call(t,h,"POST","/api/v2/export-jobs",admin,jobBody(id,start,start.Add(14*time.Second),"download"))
+	if code != 201 { t.Fatalf("mixed long job start: %d %v",code,job) }
+	waitJobs(t,s)
+	_,job = v2Call(t,h,"GET","/api/v2/export-jobs/"+job["taskId"].(string),admin,"")
+	if job["state"]!="done" { t.Fatalf("mixed long job: %v",job) }
+	dl:=do(t,h,"GET",job["downloadUrl"].(string),admin,"")
+	if dl.Code!=200 || dl.Header().Get("X-Content-SHA256")=="" { t.Fatalf("long download: %d",dl.Code) }
+	sum:=fmt.Sprintf("%x",sha256.Sum256(dl.Body.Bytes()))
+	if dl.Header().Get("X-Content-SHA256")!=sum {t.Fatal("long download checksum mismatch")}
+	longDecode:=exec.Command("ffmpeg","-v","error","-xerror","-i","pipe:0","-f","null","-")
+	longDecode.Stdin=bytes.NewReader(dl.Body.Bytes())
+	if b,err:=longDecode.CombinedOutput();err!=nil { t.Fatalf("long export decode: %s %v",b,err) }
 	clip, _, res, err := s.mobileCut(ctx, cam, args, false)
 	if err != nil {
 		t.Fatal(err)

@@ -136,8 +136,9 @@ func (s *Server) startExportJob(p exportJobParams) (*exportJob, error) {
 	ctx, cancelStart := context.WithTimeout(context.Background(), jobStartTimeout)
 	defer cancelStart()
 	rid := s.recorderAt(ctx, p.cameraID, p.fromMs/1000)
-	// The asynchronous recorder job can read just one storage location.
-	// Refuse a partial export even if the onboard copy still exists.
+	// Mobile jobs use central source-aware cutting when the local
+	// recorder is present. A passive agent never runs export commands.
+	mobileLocal := false
 	camera, err := s.Store.Camera(ctx, p.cameraID)
 	if err != nil {
 		return nil, err
@@ -147,11 +148,16 @@ func (s *Server) startExportJob(p exportJobParams) (*exportJob, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(sources) != 1 {
-			return nil, inputError{"long export requires footage on one recorder; select a shorter range"}
-		}
-		for source := range sources {
-			rid = source
+		if len(sources) == 0 { return nil, playback.ErrNoRecording }
+		if s.recorderConnected(store.LocalRecorderID) {
+			mobileLocal = true
+			rid = store.LocalRecorderID
+		} else {
+			// Preserve archive-only jobs on a separate connected recorder.
+			if len(sources) != 1 || sources[camera.RecorderID] {
+				return nil, inputError{"mobile long export requires a connected local recording server"}
+			}
+			for source := range sources { rid = source }
 		}
 	}
 	start := link.ExportLongArgs{Op: link.ExportLongOpStart, CameraID: p.cameraID, From: p.fromMs, To: p.toMs, Blur: p.opts.blur}
@@ -163,13 +169,17 @@ func (s *Server) startExportJob(p exportJobParams) (*exportJob, error) {
 		start.Watermark = p.opts.watermarkText(p.who, time.Now(), p.caseID)
 	}
 	var st link.ExportLongStatus
-	if err := s.command(ctx, rid, link.CmdExportLong, start, &st); err != nil {
-		releaseCase()
-		return nil, err
+	if !mobileLocal {
+		if err := s.command(ctx, rid, link.CmdExportLong, start, &st); err != nil {
+			releaseCase()
+			return nil, err
+		}
 	}
 	cam := s.cameraLabel(ctx, p.cameraID)
 	task := tasks.Default.Start(tasks.KindExport, "Long export: "+cam+" "+longRangeLabel(from, to))
-	jctx, cancel := context.WithCancel(context.Background())
+	lifetime := context.Background()
+	if mobileLocal && s.Ctx != nil { lifetime = s.Ctx }
+	jctx, cancel := context.WithCancel(lifetime)
 	job := &exportJob{taskID: task.ID(), userID: p.userID, who: p.who, cancel: cancel, done: make(chan struct{}),
 		cameraID: p.cameraID, fromMs: p.fromMs, toMs: p.toMs, dest: p.dest, state: jobRunning}
 
@@ -193,7 +203,11 @@ func (s *Server) startExportJob(p exportJobParams) (*exportJob, error) {
 		defer close(job.done)
 		defer cancel()
 		defer releaseCase()
-		s.runExportJob(jctx, job, task, rid, st.JobID, p, every)
+		if mobileLocal {
+			s.runMobileLongExport(jctx, job, task, camera, p, start.Watermark)
+		} else {
+			s.runExportJob(jctx, job, task, rid, st.JobID, p, every)
+		}
 	}()
 	return job, nil
 }
