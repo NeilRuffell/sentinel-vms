@@ -156,6 +156,8 @@ func (s *Store) PruneSessions(ctx context.Context) {
 // MARK: - Cameras
 
 type Camera struct {
+	Mobile *MobileSettings `json:"-"`
+
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Location      string `json:"location"`
@@ -241,18 +243,24 @@ func IntPtr(v int) OptInt { return OptInt{Set: true, Value: &v} }
 const cameraCols = `id, name, location, rtsp_url, sub_rtsp_url, username, password_enc, recording, retention_days, sort_order, created_at, fps, motion_level, alert_on, onvif_url, camera_analytics`
 
 // cameraSelectCols adds the columns that inserts leave to their defaults.
-const cameraSelectCols = cameraCols + `, recorder_id, audio_detect, audio_threshold_db, loiter_seconds, recording_mode, record_trigger, pre_roll_s, post_roll_s, low_res_retention_days, source, push_key_hash != ''`
+const cameraSelectCols = cameraCols + `, recorder_id, audio_detect, audio_threshold_db, loiter_seconds, recording_mode, record_trigger, pre_roll_s, post_roll_s, low_res_retention_days, source, push_key_hash != '', mobile_settings`
 
 func scanCamera(row interface{ Scan(...any) error }) (*Camera, error) {
 	c := &Camera{}
+	var mobile string
 	var rec, analytics, audio, audioDB int
 	var preRoll, postRoll sql.NullInt64
 	if err := row.Scan(&c.ID, &c.Name, &c.Location, &c.RTSPURL, &c.SubRTSPURL, &c.Username, &c.passwordEnc, &rec, &c.RetentionDays, &c.SortOrder, &c.CreatedAt, &c.FPS, &c.MotionLevel, &c.AlertOn, &c.ONVIFURL, &analytics, &c.RecorderID, &audio, &audioDB, &c.LoiterSeconds,
-		&c.RecordingMode, &c.RecordTrigger, &preRoll, &postRoll, &c.LowResRetentionDays, &c.Source, &c.HasPushKey); err != nil {
+		&c.RecordingMode, &c.RecordTrigger, &preRoll, &postRoll, &c.LowResRetentionDays, &c.Source, &c.HasPushKey, &mobile); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
+	}
+	if mobile != "" {
+		if err := json.Unmarshal([]byte(mobile), &c.Mobile); err != nil || c.Mobile == nil {
+			return nil, errors.New("invalid stored mobile policy")
+		}
 	}
 	c.Recording = rec == 1
 	if preRoll.Valid {
@@ -312,6 +320,7 @@ func (s *Store) Camera(ctx context.Context, id string) (*Camera, error) {
 // CameraInput is what the UI sends. A nil Password leaves the stored one alone;
 // an empty string clears it.
 type CameraInput struct {
+	Mobile *MobileSettings `json:"-"`
 	// RecorderID places a new camera on a recording server ("" = local).
 	// Not settable from /api/v1 bodies; moves go through SetCameraRecorder.
 	RecorderID string `json:"-"`
@@ -355,6 +364,14 @@ type CameraInput struct {
 }
 
 func (s *Store) SaveCamera(ctx context.Context, id string, in CameraInput) (*Camera, error) {
+	var policy string
+	if in.Mobile != nil {
+		raw, err := json.Marshal(in.Mobile)
+		if err != nil {
+			return nil, err
+		}
+		policy = string(raw)
+	}
 	if id == "" {
 		var maxOrder sql.NullInt64
 		_ = s.DB.QueryRowContext(ctx, `SELECT MAX(sort_order) FROM cameras`).Scan(&maxOrder)
@@ -381,14 +398,14 @@ func (s *Store) SaveCamera(ctx context.Context, id string, in CameraInput) (*Cam
 		if in.CameraAnalytics != nil {
 			analytics = *in.CameraAnalytics
 		}
-		_, err := s.DB.ExecContext(ctx, `INSERT INTO cameras(`+cameraCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, in.Name, in.Location, in.RTSPURL, in.SubRTSPURL, in.Username, enc, boolInt(in.Recording), in.RetentionDays, maxOrder.Int64+1, now(), in.FPS, level, alertOn, onvifURL, boolInt(analytics))
-		if err != nil {
-			return nil, err
-		}
 		recorder := in.RecorderID
 		if recorder == "" {
 			recorder = LocalRecorderID
+		}
+		_, err := s.DB.ExecContext(ctx, `INSERT INTO cameras(`+cameraCols+`,mobile_settings,recorder_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, in.Name, in.Location, in.RTSPURL, in.SubRTSPURL, in.Username, enc, boolInt(in.Recording), in.RetentionDays, maxOrder.Int64+1, now(), in.FPS, level, alertOn, onvifURL, boolInt(analytics), policy, recorder)
+		if err != nil {
+			return nil, err
 		}
 		if err := s.SetCameraRecorder(ctx, id, recorder); err != nil {
 			return nil, err
@@ -418,8 +435,8 @@ func (s *Store) SaveCamera(ctx context.Context, id string, in CameraInput) (*Cam
 		v := boolInt(*in.CameraAnalytics)
 		analytics = &v
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE cameras SET name=?, location=?, rtsp_url=?, sub_rtsp_url=?, username=?, password_enc=?, recording=?, retention_days=?, fps=COALESCE(NULLIF(?, 0), fps), motion_level=COALESCE(?, motion_level), alert_on=COALESCE(?, alert_on), onvif_url=COALESCE(?, onvif_url), camera_analytics=COALESCE(?, camera_analytics) WHERE id=?`,
-		in.Name, in.Location, in.RTSPURL, in.SubRTSPURL, in.Username, enc, boolInt(in.Recording), in.RetentionDays, in.FPS, in.MotionLevel, in.AlertOn, in.ONVIFURL, analytics, id)
+	_, err = s.DB.ExecContext(ctx, `UPDATE cameras SET mobile_settings=COALESCE(NULLIF(?,''),mobile_settings),name=?, location=?, rtsp_url=?, sub_rtsp_url=?, username=?, password_enc=?, recording=?, retention_days=?, fps=COALESCE(NULLIF(?, 0), fps), motion_level=COALESCE(?, motion_level), alert_on=COALESCE(?, alert_on), onvif_url=COALESCE(?, onvif_url), camera_analytics=COALESCE(?, camera_analytics) WHERE id=?`,
+		policy, in.Name, in.Location, in.RTSPURL, in.SubRTSPURL, in.Username, enc, boolInt(in.Recording), in.RetentionDays, in.FPS, in.MotionLevel, in.AlertOn, in.ONVIFURL, analytics, id)
 	if err != nil {
 		return nil, err
 	}

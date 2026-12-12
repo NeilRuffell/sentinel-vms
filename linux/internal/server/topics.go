@@ -23,7 +23,8 @@ var (
 	TopicCameraOnline = bus.NewTopic[CameraOnline]("camera.online")
 	// TopicCameraActivity: a detector saw something (motion, a person …) on
 	// a camera, whether or not an event was recorded. High rate.
-	TopicCameraActivity = bus.NewTopic[CameraActivity]("camera.activity")
+	TopicRecordingChanged = bus.NewTopic[string]("recording.changed")
+	TopicCameraActivity   = bus.NewTopic[CameraActivity]("camera.activity")
 	// TopicRecorderOnline: a recording server connected or disconnected.
 	TopicRecorderOnline = bus.NewTopic[RecorderOnline]("recorder.online")
 	// TopicConfigChanged: the camera configuration was (re)applied.

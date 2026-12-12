@@ -1,3 +1,4 @@
+import { sourceLabel, SourceLegend } from "../shared/RecordingSource";
 import { useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { dayBounds, fmtClock, fmtHM, type Marker, type TimeSpan } from "./time";
 import { markerTone } from "./alarmKind";
@@ -5,7 +6,7 @@ import type { SpanQuality } from "./recordingModes";
 import "./timeline.css";
 
 /** Wave 22: `quality: "low"` is a dual-mode camera's 24/7 sub-stream, drawn lighter. */
-type TimelineSpan = TimeSpan & { quality?: SpanQuality };
+type TimelineSpan = TimeSpan & { quality?: SpanQuality; location?: import("./api").Timeline["spans"][number]["location"] };
 
 /**
  * One camera's row. From an API v2 Timeline:
@@ -109,10 +110,10 @@ export default function PlaybackTimeline({
         <div key={lane.id} className="tl-lane" title={lane.name}>
           {lanes.length > 1 && <div className="tl-lane-name">{lane.name}</div>}
           {lane.spans.filter(visible).map((s) => (
-            <div key={`s${s.start}`} className={`tl-span${s.quality === "low" ? " low" : ""}`} style={bar(s)} title={s.quality === "low" ? "Low-res" : undefined} />
+            <div key={`s${s.start}`} data-location={s.location} role={s.location ? "img" : undefined} aria-label={sourceLabel(s)} className={`tl-span${s.quality === "low" ? " low" : ""}`} style={bar(s)} title={sourceLabel(s)} />
           ))}
           {lane.pending.filter(visible).map((s) => (
-            <div key={`p${s.start}`} className="tl-span pending" style={bar(s)} />
+            <div key={`p${s.start}`} data-location={s.location} role={s.location ? "img" : undefined} aria-label={sourceLabel(s)} title={sourceLabel(s)} className="tl-span pending" style={bar(s)} />
           ))}
           {lane.markers
             .filter((m) => m.at >= viewStart && m.at <= viewEnd)
@@ -121,6 +122,7 @@ export default function PlaybackTimeline({
             ))}
         </div>
       ))}
+      <SourceLegend spans={lanes.flatMap(l => [...l.spans, ...l.pending])} />
       {lanes.some((l) => l.spans.some((s) => s.quality === "low")) && (
         <div className="tl-legend" aria-label="Legend">
           <i className="tl-key" /> Full-res <i className="tl-key low" /> Low-res

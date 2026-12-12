@@ -29,6 +29,22 @@ var (
 func writeRuns(lib *Library, cameraID string, p Plan, dir string) ([]string, error) {
 	var names []string
 	for i, r := range p.Runs {
+		if lib.WriteRun != nil {
+			name := fmt.Sprintf("part-%03d.mp4", i)
+			dst, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				return nil, err
+			}
+			err = lib.WriteRun(dst, r)
+			if cerr := dst.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return nil, err
+			}
+			names = append(names, name)
+			continue
+		}
 		src, err := os.Open(lib.PathOf(cameraID, r.File))
 		if err != nil {
 			return nil, err

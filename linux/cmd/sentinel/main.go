@@ -57,6 +57,12 @@ var recentLog = logring.New(link.LogMaxLines)
 const feedbackLogLines = 300
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-onboard-closed" {
+		if err := recorder.NotifyClosed(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	listen := flag.String("listen", ":8090", "address for the dashboard and API")
 	dataDir := flag.String("data", defaultDataDir(), "data directory (database, recordings, keys)")
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -143,6 +149,10 @@ func envString(key, fallback string) string {
 }
 
 func run(listen, dataDir, role string, lo linkOptions) error {
+	onboard := os.Getenv("SENTINEL_ONBOARD") == "1"
+	if onboard && role != roleRecording {
+		return fmt.Errorf("onboard mode requires -role recording")
+	}
 	switch role {
 	case roleAll, roleManagement, roleRecording:
 	default:
@@ -204,7 +214,14 @@ func run(listen, dataDir, role string, lo linkOptions) error {
 		if err != nil {
 			return err
 		}
+		sup.Onboard = onboard
 		defer rec.Wait() // background snapshots and deliveries, before the stores close
+		if onboard {
+			defer stop() // release the completion listener before waiting for workers
+			if err := rec.ListenForSegments(ctx); err != nil {
+				return err
+			}
+		}
 	}
 
 	// A recording server alone connects to its management server.

@@ -39,6 +39,8 @@ func (s *Server) registerV2Servers(mux *http.ServeMux) {
 }
 
 type v2RecordingServer struct {
+	Archive *link.ArchiveHealth `json:"archive,omitempty"`
+
 	ID            string               `json:"id"`
 	Name          string               `json:"name"`
 	Local         bool                 `json:"local"`
@@ -65,6 +67,7 @@ type v2ServerStorage struct {
 }
 
 type v2ServerCapabilities struct {
+	Onboard   bool `json:"onboard,omitempty"`
 	Detection bool `json:"detection"`
 	Objects   bool `json:"objects"`
 	WebRTC    bool `json:"webrtc"`
@@ -81,7 +84,7 @@ func (s *Server) v2RecordingServerView(ctx context.Context, rs *store.RecordingS
 		Version: rs.Version, ConfigRev: st.ConfigRev, MediaRunning: st.Media.Running, MediaError: st.Media.Error,
 		RecordingsDir: rs.RecordingsDir,
 		Cameras:       cams[rs.ID],
-		Capabilities:  v2ServerCapabilities{Detection: st.Capabilities.Detection, Objects: st.Capabilities.Objects, WebRTC: st.Capabilities.WebRTC.Enabled},
+		Archive:       st.Archive, Capabilities: v2ServerCapabilities{Onboard: st.Capabilities.Onboard, Detection: st.Capabilities.Detection, Objects: st.Capabilities.Objects, WebRTC: st.Capabilities.WebRTC.Enabled},
 	}
 	if online {
 		v.LastSeenAt = time.Now().UnixMilli()

@@ -85,23 +85,24 @@ func (s *Server) recorderName(ctx context.Context, id string) string {
 
 // v2CameraFields is CameraInput and CameraPatch: nil means "not sent".
 type v2CameraFields struct {
-	Name             *string `json:"name"`
-	Location         *string `json:"location"`
-	RTSPURL          *string `json:"rtspUrl"`
-	SubRTSPURL       *string `json:"subRtspUrl"`
-	Username         *string `json:"username"`
-	Password         *string `json:"password"`
-	Recording        *bool   `json:"recording"`
-	RetentionDays    *int    `json:"retentionDays"`
-	MotionLevel      *int    `json:"motionLevel"`
-	AlertOn          *string `json:"alertOn"`
-	ONVIFURL         *string `json:"onvifUrl"`
-	CameraAnalytics  *bool   `json:"cameraAnalytics"`
-	AudioDetect      *bool   `json:"audioDetect"`      // audio event detection switch (audio.go)
-	AudioThresholdDB *int    `json:"audioThresholdDb"` // dB over the noise floor, 6..60
-	LoiterSeconds    *int    `json:"loiterSeconds"`    // loitering time, 0 (off)..3600 (loiter.go)
-	SortOrder        *int    `json:"sortOrder"`        // PATCH only
-	RecorderID       *string `json:"recorderId"`       // assigns (POST) or moves (PATCH)
+	Mobile           *store.MobileSettings `json:"mobile"`
+	Name             *string               `json:"name"`
+	Location         *string               `json:"location"`
+	RTSPURL          *string               `json:"rtspUrl"`
+	SubRTSPURL       *string               `json:"subRtspUrl"`
+	Username         *string               `json:"username"`
+	Password         *string               `json:"password"`
+	Recording        *bool                 `json:"recording"`
+	RetentionDays    *int                  `json:"retentionDays"`
+	MotionLevel      *int                  `json:"motionLevel"`
+	AlertOn          *string               `json:"alertOn"`
+	ONVIFURL         *string               `json:"onvifUrl"`
+	CameraAnalytics  *bool                 `json:"cameraAnalytics"`
+	AudioDetect      *bool                 `json:"audioDetect"`      // audio event detection switch (audio.go)
+	AudioThresholdDB *int                  `json:"audioThresholdDb"` // dB over the noise floor, 6..60
+	LoiterSeconds    *int                  `json:"loiterSeconds"`    // loitering time, 0 (off)..3600 (loiter.go)
+	SortOrder        *int                  `json:"sortOrder"`        // PATCH only
+	RecorderID       *string               `json:"recorderId"`       // assigns (POST) or moves (PATCH)
 
 	// Recording modes (WAVE22, recording_modes.go).
 	RecordingMode       *string      `json:"recordingMode"`
@@ -235,6 +236,10 @@ func (s *Server) handleV2CreateCamera(w http.ResponseWriter, r *http.Request) {
 		}
 		in.RecorderID = id
 	}
+	if err := s.mobilePolicy(r.Context(), &in, f.Mobile, nil); err != nil {
+		writeV2Fail(w, err, "camera")
+		return
+	}
 	if err := s.checkGroupIDs(r.Context(), f.GroupIDs); err != nil {
 		writeV2Fail(w, err, "camera")
 		return
@@ -289,6 +294,14 @@ func (s *Server) handleV2PatchCamera(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	in.RecorderID = cur.RecorderID
+	if f.RecorderID != nil {
+		in.RecorderID = *f.RecorderID
+	}
+	if err := s.mobilePolicy(r.Context(), &in, f.Mobile, cur); err != nil {
+		writeV2Fail(w, err, "camera")
+		return
+	}
 	if f.SortOrder != nil || f.RecorderID != nil {
 		// Validate first so a rejected edit doesn't half-apply; saveCamera
 		// then sends the configuration with the new order or placement
@@ -334,6 +347,8 @@ func (s *Server) handleV2DeleteCamera(w http.ResponseWriter, r *http.Request) {
 // MARK: - Recordings
 
 type v2Span struct {
+	Location string `json:"location,omitempty"`
+
 	Start      int64   `json:"start"`
 	End        int64   `json:"end"`
 	Media      float64 `json:"media"`
@@ -356,7 +371,7 @@ type v2Timeline struct {
 func toV2Spans(spans []footageSpan) []v2Span {
 	out := make([]v2Span, 0, len(spans))
 	for _, sp := range spans {
-		out = append(out, v2Span{Start: sp.Start, End: sp.End, Media: sp.Media, RecorderID: sp.RecorderID, Edge: sp.Edge, Quality: sp.Quality})
+		out = append(out, v2Span{Location: sp.Location, Start: sp.Start, End: sp.End, Media: sp.Media, RecorderID: sp.RecorderID, Edge: sp.Edge, Quality: sp.Quality})
 	}
 	return out
 }

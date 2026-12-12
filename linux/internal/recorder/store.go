@@ -48,6 +48,17 @@ CREATE TABLE IF NOT EXISTS events (
 	tags        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS events_time ON events(created_at);
+CREATE TABLE IF NOT EXISTS mobile_archives (
+ id TEXT PRIMARY KEY,camera TEXT NOT NULL,name TEXT NOT NULL,committed INTEGER NOT NULL,
+ expired INTEGER NOT NULL DEFAULT 0, UNIQUE(camera,name)
+);
+CREATE TABLE IF NOT EXISTS onboard_revisions (camera TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS onboard_files (
+ id TEXT PRIMARY KEY, camera TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL,
+ digest TEXT NOT NULL, committed INTEGER NOT NULL DEFAULT 0,
+ last_attempt INTEGER NOT NULL DEFAULT 0,removed INTEGER NOT NULL DEFAULT 0, UNIQUE(camera,name)
+);
+CREATE INDEX IF NOT EXISTS onboard_pending ON onboard_files(camera,removed,committed);
 CREATE TABLE IF NOT EXISTS outbox (
 	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
 	id         TEXT NOT NULL UNIQUE,
@@ -152,7 +163,7 @@ func (s *Store) enqueue(ctx context.Context, msg link.Event) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO outbox(id, created_at, body) VALUES(?,?,?)`, msg.ID, time.Now().Unix(), string(body))
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO outbox(id, created_at, body) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING`, msg.ID, time.Now().Unix(), string(body))
 	return err
 }
 
@@ -201,7 +212,7 @@ func (s *Store) pendingCount(ctx context.Context) int {
 // older than maxAge go, then the oldest beyond maxRows. Audit entries stay
 // (a gap would break this server's chain on the management side).
 func (s *Store) trimOutbox(ctx context.Context, maxAge time.Duration, maxRows int) (int64, error) {
-	const notAudit = ` AND NOT EXISTS (SELECT 1 FROM recorder_audit a WHERE a.id = outbox.id)`
+	const notAudit = ` AND id NOT LIKE 'mobile:%' AND NOT EXISTS (SELECT 1 FROM recorder_audit a WHERE a.id = outbox.id)`
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM outbox WHERE created_at < ?`+notAudit, time.Now().Add(-maxAge).Unix())
 	if err != nil {
 		return 0, err

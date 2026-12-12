@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"sentinel-linux/internal/link"
 	"sentinel-linux/internal/playback"
+	"sentinel-linux/internal/videogw"
 )
 
 var (
@@ -39,22 +41,27 @@ func (r *Recorder) listTier(id string, low bool) ([]link.Segment, error) {
 	}
 	out := []link.Segment{}
 	for _, e := range entries {
-		m := segmentPattern.FindStringSubmatch(e.Name())
-		if m == nil || e.IsDir() {
+		start, ok := playback.ParseName(e.Name(), time.Local)
+		if !ok || e.IsDir() {
 			continue
 		}
 		info, err := os.Stat(filepath.Join(dir, e.Name())) // follows imported links (import_mac.go)
 		if err != nil || info.Size() == 0 {
 			continue
 		}
-		start, err := time.ParseInLocation("20060102-150405", m[1], time.Local)
-		if err != nil {
-			continue
+		end := info.ModTime()
+		if strings.HasSuffix(e.Name(), "Z.mp4") {
+			// An imported file's mtime can be years away from capture.
+			f, err := r.library().File(id, e.Name(), low)
+			if err != nil || !f.Index.Playable() {
+				continue
+			}
+			end = f.End()
 		}
 		out = append(out, link.Segment{
 			Name:    e.Name(),
 			Start:   start.Unix(),
-			End:     info.ModTime().Unix(),
+			End:     end.Unix(),
 			Size:    info.Size(),
 			Writing: time.Since(info.ModTime()) < 30*time.Second,
 		})
@@ -100,7 +107,7 @@ func (r *Recorder) segmentAt(cameraID string, t int64) *tierSegment {
 // serveRecording streams one segment with Range support so players can seek.
 func (r *Recorder) serveRecording(w http.ResponseWriter, req *http.Request) {
 	id, file := req.PathValue("id"), req.PathValue("file")
-	if !cameraIDPattern.MatchString(id) || !segmentPattern.MatchString(file) {
+	if !cameraIDPattern.MatchString(id) || !videogw.ValidSegmentName(file) {
 		writeError(w, http.StatusBadRequest, "bad recording path")
 		return
 	}

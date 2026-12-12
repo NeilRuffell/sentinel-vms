@@ -162,6 +162,9 @@ func (h *streamHub) subscribe() {
 			h.broadcast("camera", "camera.status", m.CameraID, map[string]any{"cameraId": m.CameraID, "online": m.Online})
 		}
 	})
+	bus.Handle(sub, TopicRecordingChanged, func(id string) {
+		h.broadcast("camera", "recording.changed", id, map[string]string{"cameraId": id})
+	})
 	bus.Handle(sub, TopicCameraActivity, func(m CameraActivity) {
 		h.broadcast("activity", "camera.activity", m.CameraID, map[string]any{"cameraId": m.CameraID, "kind": m.Kind})
 	})

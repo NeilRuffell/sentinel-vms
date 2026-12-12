@@ -98,6 +98,8 @@ type StreamState struct {
 }
 
 type Supervisor struct {
+	CloseSocket    string // private completion channel on a dedicated Linux recorder
+	Onboard        bool   // Dedicated recorder. UTC filenames are excluded from ordinary retention.
 	Binary         string
 	ConfigPath     string
 	LogPath        string
@@ -228,6 +230,9 @@ func (s *Supervisor) Apply(sources []Source) error {
 
 func (s *Supervisor) render(sources []Source) (string, error) {
 	segName := "%Y%m%d-%H%M%S-%f"
+	if s.Onboard {
+		segName += "Z"
+	}
 	recordPath, err := yamlQuote(filepath.Join(s.RecordingsRoot, "%path", segName))
 	if err != nil {
 		return "", err
@@ -347,6 +352,9 @@ paths:
     recordSegmentDuration: %s
     recordDeleteAfter: %s
 `, src.ID, main, yesNo(mode != ModeOff), path, segment, deleteAfter)
+		if s.Onboard {
+			fmt.Fprintf(&b, "    runOnRecordSegmentComplete: '/proc/%d/exe -onboard-closed'\n", os.Getpid())
+		}
 		b.WriteString(restartYAML(restarts[src.ID]))
 
 		if src.SubURL != "" {
@@ -435,6 +443,9 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	defer logFile.Close()
 
 	cmd := exec.CommandContext(ctx, s.Binary, s.ConfigPath)
+	if s.Onboard {
+		cmd.Env = append(os.Environ(), "TZ=UTC", "SENTINEL_CLOSE_SOCKET="+s.CloseSocket)
+	}
 	// One writer for both, so exec feeds the watcher from a single goroutine.
 	out := io.MultiWriter(logFile, &lineWriter{onLine: s.watchLogLine})
 	cmd.Stdout = out

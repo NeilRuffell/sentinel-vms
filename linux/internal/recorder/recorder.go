@@ -11,11 +11,13 @@ package recorder
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sentinel-linux/internal/audiodetect"
@@ -46,7 +48,9 @@ type Recorder struct {
 	// (link.CmdStreamsDiscover); nil = onvif.DescribeVideo. Tests fake it.
 	DescribeStream onvif.DescribeFunc
 
-	store *Store
+	archivePaused atomic.Bool
+	archiveMu     sync.Mutex
+	store         *Store
 
 	sinkMu sync.RWMutex
 	sink   link.Sink
@@ -150,6 +154,12 @@ func (r *Recorder) config() link.Snapshot {
 // readers and the camera analytics subscriptions. Called at startup and
 // after any camera, retention, live-view, acceleration or AI change.
 func (r *Recorder) ApplyConfig(ctx context.Context, s link.Snapshot) (link.Applied, error) {
+	onboard := r.Media != nil && r.Media.Onboard
+	for _, c := range s.Cameras {
+		if c.Onboard != onboard || onboard && (len(s.Cameras) != 1 || c.RecordingMode != link.RecordContinuous || c.Source == link.SourcePhone || c.ImportedRecordingsPath != "") {
+			return link.Applied{}, errors.New("incompatible onboard recording configuration")
+		}
+	}
 	applied := link.Applied{Rev: s.Rev}
 	cams := map[string]link.CameraConfig{}
 	for _, c := range s.Cameras {
@@ -238,6 +248,13 @@ func (r *Recorder) Status() link.ServerStatus {
 	}
 	r.cfgMu.RUnlock()
 	sort.Strings(ids)
+	st.Capabilities.Onboard = r.Media != nil && r.Media.Onboard
+	if st.Capabilities.Onboard && r.store != nil && len(ids) == 1 {
+		health := link.ArchiveHealth{Paused: r.archivePaused.Load()}
+		if err := r.store.DB.QueryRowContext(r.ctx(), `SELECT COALESCE(SUM(committed=0 AND removed=0),0),COALESCE(MAX(committed),0) FROM onboard_files WHERE camera=?`, ids[0]).Scan(&health.Backlog, &health.LastCommit); err == nil {
+			st.Archive = &health
+		}
+	}
 	st.Capabilities.Detection = r.Detect.Available()
 	st.Capabilities.Objects = r.Detect != nil && r.Detect.Objects != nil
 	if r.Media != nil {
@@ -282,6 +299,9 @@ const (
 // alarms from it), prunes events older than 30 days, watches free disk
 // space and retries undelivered events. Blocks until ctx ends.
 func (r *Recorder) Run(ctx context.Context) {
+	if r.Media != nil && r.Media.Onboard {
+		r.background(func() { r.runArchive(ctx) })
+	}
 	defer r.endAllPush() // push.go: ffmpeg ingests end with the recorder
 	go r.runStorageMonitor(ctx)
 	go r.runKeeper(ctx)                         // recordctl.go: events/dual buffer → kept footage

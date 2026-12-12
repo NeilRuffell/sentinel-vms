@@ -136,6 +136,24 @@ func (s *Server) startExportJob(p exportJobParams) (*exportJob, error) {
 	ctx, cancelStart := context.WithTimeout(context.Background(), jobStartTimeout)
 	defer cancelStart()
 	rid := s.recorderAt(ctx, p.cameraID, p.fromMs/1000)
+	// The asynchronous recorder job can read just one storage location.
+	// Refuse a partial export even if the onboard copy still exists.
+	camera, err := s.Store.Camera(ctx, p.cameraID)
+	if err != nil {
+		return nil, err
+	}
+	if camera.Mobile != nil {
+		sources, err := s.mobileRangeSources(ctx, camera, from, to)
+		if err != nil {
+			return nil, err
+		}
+		if len(sources) != 1 {
+			return nil, inputError{"long export requires footage on one recorder; select a shorter range"}
+		}
+		for source := range sources {
+			rid = source
+		}
+	}
 	start := link.ExportLongArgs{Op: link.ExportLongOpStart, CameraID: p.cameraID, From: p.fromMs, To: p.toMs, Blur: p.opts.blur}
 	releaseCase := func() {}
 	if p.opts.watermark {

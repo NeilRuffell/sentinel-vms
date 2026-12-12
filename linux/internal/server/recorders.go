@@ -180,6 +180,9 @@ func (s *Server) defaultRecorderID(ctx context.Context) (id string, ok bool) {
 	}
 	var others []string
 	for _, r := range list {
+		if st, _ := s.statusOf(r.ID); st.Capabilities.Onboard {
+			continue
+		}
 		if r.ID != store.LocalRecorderID && !r.Revoked() {
 			others = append(others, r.ID)
 		}

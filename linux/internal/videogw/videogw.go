@@ -57,7 +57,7 @@ const (
 
 var (
 	CameraIDPattern    = regexp.MustCompile(`^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$`)
-	segmentPattern     = regexp.MustCompile(`^\d{8}-\d{6}-\d+\.mp4$`)
+	segmentPattern     = regexp.MustCompile(`^\d{8}-\d{6}(-\d+|[-.]\d{1,9}Z)\.mp4$`)
 	hlsFilePattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]+\.(m3u8|ts|mp4|m4s)$`)
 	whepSessionPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	internalFile       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}$`)
@@ -112,11 +112,11 @@ func Match(method, p string) (Route, bool) {
 	case len(seg) == 4 && seg[0] == "webrtc" && seg[2] == "whep" && (method == http.MethodPatch || method == http.MethodDelete) &&
 		whepSessionPattern.MatchString(seg[3]):
 		rt = Route{Camera: seg[1], Rights: liveRights, WHEP: "session"}
-	case len(seg) == 3 && seg[0] == "recordings" && get && segmentPattern.MatchString(seg[2]):
+	case len(seg) == 3 && seg[0] == "recordings" && get && ValidSegmentName(seg[2]):
 		rt = Route{Camera: seg[1], Rights: recordedRights}
 	case len(seg) == 5 && p == "/api/v1/cameras/"+seg[3]+"/playback.m3u8" && get:
 		rt = Route{Camera: seg[3], Rights: recordedRights, Playlist: MaxPlaybackPlaylist}
-	case len(seg) == 6 && (p == "/api/v1/cameras/"+seg[3]+"/pieces/"+seg[5] || p == "/api/v1/cameras/"+seg[3]+"/init/"+seg[5]) && get && segmentPattern.MatchString(seg[5]):
+	case len(seg) == 6 && (p == "/api/v1/cameras/"+seg[3]+"/pieces/"+seg[5] || p == "/api/v1/cameras/"+seg[3]+"/init/"+seg[5]) && get && ValidSegmentName(seg[5]):
 		rt = Route{Camera: seg[3], Rights: recordedRights}
 	case len(seg) == 3 && seg[0] == "push" && seg[2] == "sessions" && method == http.MethodPost:
 		rt = Route{Camera: seg[1], Rights: pushRights, Push: true, MaxBody: MaxPushSession}
@@ -481,3 +481,7 @@ func (l *SessionLimiter) Allow(subject string) bool {
 	l.recent[subject] = append(kept, now)
 	return true
 }
+
+// ValidSegmentName restricts media requests to one recording basename.
+// Retention uses a separate, narrower filter for locally managed files.
+func ValidSegmentName(name string) bool { return segmentPattern.MatchString(name) }

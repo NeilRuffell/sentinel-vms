@@ -49,6 +49,8 @@ const (
 // Listener is the management server's end of the control link. It
 // implements server.ControlLink.
 type Listener struct {
+	mobileMu sync.Mutex
+
 	Server *server.Server
 	CA     *pki.CA
 	// Hosts are extra names and addresses recording servers use to reach
@@ -115,6 +117,7 @@ func renewDue(cert *x509.Certificate, now time.Time) bool {
 // Handler serves the control link endpoints.
 func (l *Listener) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /link/v1/mobile/{camera}/{id}", l.mobilePart)
 	mux.HandleFunc("POST /link/v1/enroll", l.handleEnroll)
 	mux.HandleFunc("POST /link/v1/renew", l.handleRenew)
 	mux.HandleFunc("GET /link/v1/connect", l.handleConnect)
@@ -356,6 +359,9 @@ func (l *Listener) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if hello.ServerID != "" && hello.ServerID != rs.ID {
 		slog.Warn("recording server hello names another id; using its certificate's", "server", rs.ID, "hello", hello.ServerID)
 	}
+	if hello.Capabilities.Onboard {
+		hello.VideoURL = onboardVideoOrigin(hello.VideoURL, rs.PublicURL, r.RemoteAddr)
+	}
 	if hello.VideoURL != "" {
 		if u, err := url.Parse(hello.VideoURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			slog.Warn("recording server sent an unusable video URL", "server", rs.ID, "url", hello.VideoURL)
@@ -510,6 +516,15 @@ func (c *Conn) runSink(ctx context.Context) {
 			if err != nil {
 				continue
 			}
+			st.Capabilities.Onboard = c.hello.Capabilities.Onboard
+			if st.Capabilities.Onboard {
+				for id := range st.Cameras {
+					cam, err := c.l.Server.Store.Camera(ctx, id)
+					if err != nil || cam.Mobile == nil || cam.RecorderID != c.id {
+						delete(st.Cameras, id)
+					}
+				}
+			}
 			st.ServerID = c.id // the certificate says who it is
 			c.statusMu.Lock()
 			c.status, c.haveStatus = st, true
@@ -523,7 +538,11 @@ func (c *Conn) runSink(ctx context.Context) {
 			}
 			e.ServerID = c.id
 			sctx, cancel := context.WithTimeout(ctx, sinkTimeout)
-			err = sink.Event(sctx, e)
+			if c.hello.Capabilities.Onboard && !c.onboardEventAllowed(sctx, e) {
+				err = errors.New("onboard event outside camera scope")
+			} else {
+				err = sink.Event(sctx, e)
+			}
 			cancel()
 			if e.Ephemeral {
 				continue
@@ -542,6 +561,13 @@ func (c *Conn) runSink(ctx context.Context) {
 // ApplyConfig sends the snapshot with every camera password sealed to the
 // server's X25519 key.
 func (c *Conn) ApplyConfig(ctx context.Context, s link.Snapshot) (link.Applied, error) {
+	// Never send mobile credentials to a legacy recorder or a site's
+	// other cameras to a dedicated onboard recorder.
+	for _, cam := range s.Cameras {
+		if cam.Onboard != c.hello.Capabilities.Onboard || cam.Onboard && len(s.Cameras) != 1 {
+			return link.Applied{}, fmt.Errorf("onboard recorder assignment mismatch")
+		}
+	}
 	sealed, err := c.seal(s)
 	if err != nil {
 		return link.Applied{}, err

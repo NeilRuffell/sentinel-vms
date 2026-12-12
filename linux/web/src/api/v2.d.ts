@@ -8758,6 +8758,7 @@ export interface components {
          *     - `hello`: `{ "user": User, "topics": [string], "serverVersion": string }`
          *     - `alarm.new`, `alarm.updated`: `Alarm`
          *     - `event.new`, `event.updated`: `Event`
+         *     - `recording.changed`: `{ "cameraId" }` (topic `camera`, re-read timeline)
          *     - `camera.status`: `{ "cameraId", "online" }` (sent on change only)
          *     - `camera.activity`: `{ "cameraId", "kind" }` (topic `activity`)
          *     - `config.changed`: `{ "cameraIds": [string] }` (re-read cameras)
@@ -8766,7 +8767,7 @@ export interface components {
          */
         StreamMessage: {
             /** @enum {string} */
-            type: "hello" | "alarm.new" | "alarm.updated" | "event.new" | "event.updated" | "camera.status" | "camera.activity" | "config.changed" | "recorder.status" | "lagged";
+            type: "hello" | "alarm.new" | "alarm.updated" | "event.new" | "event.updated" | "camera.status" | "recording.changed" | "camera.activity" | "config.changed" | "recorder.status" | "lagged";
             /** Format: int64 */
             at: number;
             data?: unknown;
@@ -8806,7 +8807,27 @@ export interface components {
             cameraId: string;
             recorderId: string;
         };
+        /** @description Optional onboard recording policy. Supply the whole policy on change. recorderId identifies the enrolled onboard recorder. */
+        MobileSettings: {
+            /** @default false */
+            automaticArchive: boolean;
+            archiveRecorderId?: string;
+            /** @description Approved NetworkManager connection UUIDs */
+            approvedNetworks?: string[];
+            /**
+             * @default keep
+             * @enum {string}
+             */
+            retention: "keep" | "delete" | "delay";
+            delayHours?: number;
+            /**
+             * @description Show last-known inventory when disconnected
+             * @default true
+             */
+            persistentMetadata: boolean;
+        };
         Camera: {
+            mobile?: components["schemas"]["MobileSettings"];
             id: string;
             name: string;
             location: string;
@@ -8917,6 +8938,7 @@ export interface components {
             message: string;
         };
         CameraInput: {
+            mobile?: components["schemas"]["MobileSettings"];
             name: string;
             location?: string;
             /** @description credentials typed into the URL move into username/password */
@@ -8960,6 +8982,7 @@ export interface components {
             source?: "rtsp";
         };
         CameraPatch: {
+            mobile?: components["schemas"]["MobileSettings"];
             /**
              * @description can't change; accepted when it matches the camera's
              * @enum {string}
@@ -9000,6 +9023,11 @@ export interface components {
             start: number;
             /** Format: int64 */
             end: number;
+            /**
+             * @description Mobile recording location. Unavailable spans are last-known inventory.
+             * @enum {string}
+             */
+            location?: "onboard" | "unavailable" | "archive" | "both";
             /** @description seconds into the playback playlist for the same window (of the same recorderId) */
             media?: number;
             /** @description recording server that has this footage */
@@ -9640,6 +9668,13 @@ export interface components {
         RecordingServer: {
             id: string;
             name: string;
+            /** @description Latest onboard recording server report. Last commit is in Unix milliseconds or zero. */
+            archive?: {
+                backlog: number;
+                /** Format: int64 */
+                lastCommit: number;
+                paused: boolean;
+            };
             /** @description runs inside the management server's process */
             local: boolean;
             publicUrl: string;
@@ -9673,6 +9708,7 @@ export interface components {
             /** @description cameras assigned */
             cameras: number;
             capabilities: {
+                onboard?: boolean;
                 detection: boolean;
                 objects: boolean;
                 webrtc: boolean;

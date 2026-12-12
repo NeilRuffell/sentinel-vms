@@ -111,6 +111,9 @@ func (r *Recorder) sweepOnce() sweepResult {
 			}
 		}
 	}
+	if r.store != nil && (r.Media == nil || !r.Media.Onboard) && d.DefaultRetentionDays > 0 {
+		res.Expired += r.expireArchives(now.Add(-time.Duration(d.DefaultRetentionDays) * 24 * time.Hour))
+	}
 	if d.MinFreePercent > 0 {
 		res.ForSpace = r.freeSpace(root, float64(d.MinFreePercent), now)
 	}

@@ -118,7 +118,7 @@ func (s *Server) handleVideoToken(w http.ResponseWriter, r *http.Request) {
 		writeV2Error(w, http.StatusBadRequest, codeBadRequest, msg)
 		return
 	}
-	if !s.recorderConnected(aud) {
+	if !s.recorderConnected(aud) && (cam.Mobile == nil || hasRight(rights, videotoken.Live)) {
 		writeV2Error(w, http.StatusServiceUnavailable, codeUnavailable, "the camera's recording server isn't connected")
 		return
 	}
@@ -139,7 +139,7 @@ func (s *Server) handleVideoToken(w http.ResponseWriter, r *http.Request) {
 	// Clients go straight to the recording server when it has a public
 	// URL; the gateway path works wherever the API does.
 	base := gatewayPrefix + tok
-	if rs, err := s.Store.RecordingServer(r.Context(), aud); err == nil && rs.PublicURL != "" {
+	if rs, err := s.Store.RecordingServer(r.Context(), aud); err == nil && rs.PublicURL != "" && cam.Mobile == nil {
 		base = strings.TrimRight(rs.PublicURL, "/") + gatewayPrefix + tok
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -241,6 +241,15 @@ func (s *Server) handleVideoGateway(w http.ResponseWriter, r *http.Request) {
 		Verify: func(token string) (videotoken.Claims, error) { return s.verifyVideoToken(r.Context(), token) },
 		// The token's audience is the recording server it was issued for.
 		Plane: func(c videotoken.Claims) http.Handler {
+			if cam, err := s.Store.Camera(r.Context(), c.Camera); err == nil && cam.Mobile != nil && cam.RecorderID == c.Audience {
+				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if strings.HasPrefix(req.URL.Path, "/recordings/") || strings.HasPrefix(req.URL.Path, "/api/v1/cameras/") {
+						s.mobileVideo(w, req, cam)
+						return
+					}
+					s.serveVideo(w, req, c.Audience)
+				})
+			}
 			if !s.recorderConnected(c.Audience) {
 				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					writeV2Error(w, http.StatusServiceUnavailable, codeUnavailable, "the recording server for this video isn't connected")

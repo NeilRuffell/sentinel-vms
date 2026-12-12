@@ -13,7 +13,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -43,6 +45,8 @@ type exportsState struct {
 }
 
 type preparedExport struct {
+	mobile     *os.File
+	size       int64
 	userID     string
 	recorderID string // where the clip was cut
 	filename   string
@@ -123,6 +127,10 @@ type footageTimeline struct {
 // answers by start time; the span lists are never nil (v1 and v2). It
 // fails only when no server answered.
 func (s *Server) recordedTimeline(ctx context.Context, id string, from, to time.Time) (footageTimeline, error) {
+	if cam, err := s.Store.Camera(ctx, id); err == nil && cam.Mobile != nil {
+		_, tl, err := s.mobilePlan(ctx, cam, from, to)
+		return tl, err
+	}
 	out := footageTimeline{Spans: []footageSpan{}, Pending: []footageSpan{}}
 	var firstErr error
 	answered := 0
@@ -179,6 +187,10 @@ func (s *Server) handlePlaybackVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Header.Del(videogw.TokenAuthHeader) // a session, not a device token: never trust the client's claim
+	if cam, err := s.Store.Camera(r.Context(), id); err == nil && cam.Mobile != nil {
+		s.mobileVideo(w, r, cam)
+		return
+	}
 	var rid string
 	if file := r.PathValue("file"); file != "" {
 		rid = s.segmentRecorder(r.Context(), id, file)
@@ -271,15 +283,25 @@ func (s *Server) handleExportClip(w http.ResponseWriter, r *http.Request) {
 
 	rid := s.recorderAt(r.Context(), id, in.From/1000) // the server with the footage
 	var res link.ExportResult
-	if err := s.command(ctx, rid, link.CmdExportClip, link.ExportArgs{CameraID: id, From: in.From, To: in.To,
-		Watermark: opts.watermarkText(who.Name, time.Now(), ""), Blur: opts.blur, Prefer: opts.prefer()}, &res); err != nil {
+	args := link.ExportArgs{CameraID: id, From: in.From, To: in.To, Watermark: opts.watermarkText(who.Name, time.Now(), ""), Blur: opts.blur, Prefer: opts.prefer()}
+	var mobile *os.File
+	cam, err := s.Store.Camera(ctx, id)
+	if err == nil && cam.Mobile != nil {
+		mobile, _, res, err = s.mobileCut(ctx, cam, args, false)
+		if err == nil {
+			time.AfterFunc(exportKeep, func() { mobile.Close() })
+		}
+	} else if err == nil || errors.Is(err, store.ErrNotFound) {
+		err = s.command(ctx, rid, link.CmdExportClip, args, &res)
+	}
+	if err != nil {
 		writeError(w, commandStatus(err), err.Error())
 		return
 	}
 	camName := s.cameraLabel(r.Context(), id)
 	label := rangeLabel(from, to)
 	filename := safeFilename(camName) + "-" + from.Format("20060102-150405") + ".mp4"
-	s.rememberExport(res.Token, preparedExport{userID: who.ID, recorderID: rid, filename: filename, sha256: res.SHA256, created: time.Now()})
+	s.rememberExport(res.Token, preparedExport{mobile: mobile, size: res.Size, userID: who.ID, recorderID: rid, filename: filename, sha256: res.SHA256, created: time.Now()})
 	s.audit(r, "Recordings", "Exported clip", camName+" "+label+", sha256 "+res.SHA256[:16]+"…"+opts.auditNote())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"url": "/api/v1/exports/" + res.Token, "filename": filename, "size": res.Size, "sha256": res.SHA256,
@@ -314,14 +336,20 @@ func (s *Server) handleExportDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "export not found or expired — export the clip again")
 		return
 	}
-	s.serveVideoPath(w, r, ex.recorderID, "/rs/exports/"+token, func(h http.Header) {
+	headers := func(h http.Header) {
 		if r.Header.Get("Range") == "" {
 			s.audit(r, "Recordings", "Downloaded clip", ex.filename)
 		}
 		setContentType(h, "video/mp4")
 		h.Set("Content-Disposition", `attachment; filename="`+ex.filename+`"`)
 		h.Set("X-Content-SHA256", ex.sha256)
-	})
+	}
+	if ex.mobile != nil {
+		headers(w.Header())
+		http.ServeContent(w, r, ex.filename, ex.created, io.NewSectionReader(ex.mobile, 0, ex.size))
+		return
+	}
+	s.serveVideoPath(w, r, ex.recorderID, "/rs/exports/"+token, headers)
 }
 
 func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -335,7 +363,13 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute+10*time.Second)
 	defer cancel()
 	var res link.SnapshotResult
-	if err := s.command(ctx, s.recorderAt(r.Context(), id, t/1000), link.CmdSnapshot, link.SnapshotArgs{CameraID: id, At: t}, &res); err != nil {
+	cam, err := s.Store.Camera(ctx, id)
+	if err == nil && cam.Mobile != nil {
+		_, res.JPEG, _, err = s.mobileCut(ctx, cam, link.ExportArgs{CameraID: id, From: t, To: t + 1}, true)
+	} else if err == nil || errors.Is(err, store.ErrNotFound) {
+		err = s.command(ctx, s.recorderAt(ctx, id, t/1000), link.CmdSnapshot, link.SnapshotArgs{CameraID: id, At: t}, &res)
+	}
+	if err != nil {
 		writeError(w, commandStatus(err), err.Error())
 		return
 	}

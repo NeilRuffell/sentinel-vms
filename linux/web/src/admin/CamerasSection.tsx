@@ -1,3 +1,4 @@
+import { MobileFields } from "./MobileFields";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError as V1ApiError } from "../api";
 import ScanDialog, { profileLabel, type ScanBackend, type ScanPick } from "../pages/ScanDialog";
@@ -187,6 +188,7 @@ export default function CamerasSection({ openId }: { openId?: string }) {
                   <td>
                     <strong>{c.name}</strong>
                     {isPhone(c) && <PhoneBadge />}
+                    {c.mobile && <small> · Mobile Camera</small>}
                     {c.location && <div className="mono">{c.location}</div>}
                   </td>
                   <td>{serverName.get(c.recorderId) ?? <span className="mono">{c.recorderId || "—"}</span>}</td>
@@ -517,14 +519,17 @@ export function CameraEditor({
   onClose: () => void;
   onSaved: () => void;
   /** WAVE23(J): a new camera starts as a network camera; "phone" opens on the iPhone instructions. */
-  initialKind?: "rtsp" | "phone";
+  initialKind?: "rtsp" | "phone" | "mobile";
   /** GET /api/v2/cloud phoneCamerasAvailable; undefined = unknown (older server, or not readable). */
   phoneAvailable?: boolean;
   /** The phone key was rotated or revoked: reload the list, keep the editor open. */
   onKeyChanged?: () => void;
 }) {
   const [f, setF] = useState<Form>(() => formOf(camera, servers, scanned));
-  const [kind, setKind] = useState<"rtsp" | "phone">(initialKind);
+  const [kind, setKind] = useState<"rtsp" | "phone" | "mobile">(camera?.mobile ? "mobile" : initialKind);
+  const mobile = kind === "mobile";
+  const [policy, setPolicy] = useState<NonNullable<Camera["mobile"]>>(camera?.mobile ?? { automaticArchive: false, retention: "keep", persistentMetadata: true });
+  const owner = servers.find(s => s.id === f.recorderId && (camera?.mobile || s.capabilities?.onboard));
   const phone = isPhone(camera);
   const profiles = scanned?.pick.profiles ?? [];
   const [error, setError] = useState<unknown>(null);
@@ -548,6 +553,7 @@ export function CameraEditor({
     try {
       if (camera) {
         const p = cameraPatch(camera, f);
+        if (mobile) p.mobile = policy;
         if (Object.keys(p).length) await v2.cameras.update(camera.id, p);
       } else {
         const body: RecCameraInput = {
@@ -558,6 +564,7 @@ export function CameraEditor({
           username: f.username,
           password: f.password || undefined,
           ...recordingInput(f.rec),
+          ...(mobile ? { mobile: policy, recordingMode: "continuous" as const } : {}),
           motionLevel: f.motionLevel,
           alertOn: f.alertOn,
           onvifUrl: f.onvifUrl.trim(),
@@ -577,7 +584,7 @@ export function CameraEditor({
     }
   }
 
-  const kindPicker = !camera && !scanned && <KindPicker kind={kind} onChange={setKind} phoneAvailable={phoneAvailable} />;
+  const kindPicker = !camera && !scanned && <KindPicker kind={kind} onChange={next => { setKind(next); if ((next === "mobile") !== mobile) set("recorderId", ""); }} phoneAvailable={phoneAvailable} />;
 
   if (!camera && kind === "phone")
     return (
@@ -641,10 +648,10 @@ export function CameraEditor({
         </label>
       </div>
       <label className="field">
-        <span>Recording server</span>
-        <select value={f.recorderId} onChange={(e) => set("recorderId", e.target.value)} required>
+        <span>{mobile ? "Recording server · Onboard device" : "Recording server"}</span>
+        <select disabled={mobile && !!camera} value={f.recorderId} onChange={(e) => set("recorderId", e.target.value)} required>
           {!f.recorderId && <option value="">Choose…</option>}
-          {usable.map((s) => (
+          {usable.filter(s => mobile ? (camera ? s.id === camera.recorderId : s.online && s.capabilities?.onboard && !s.cameras) : !s.capabilities?.onboard).map((s) => (
             <option key={s.id} value={s.id}>
               {s.name}
               {s.revoked ? " (revoked)" : s.online ? "" : " (offline)"}
@@ -755,7 +762,7 @@ export function CameraEditor({
         </span>
         <ChipPicker label="Groups" items={groups} selected={f.groupIds} onChange={(ids) => set("groupIds", ids)} empty="No groups yet. Create them under Groups." />
       </div>
-      <RecordingFields
+      {mobile ? <MobileFields owner={owner} policy={policy} setPolicy={setPolicy} servers={servers}/> : <RecordingFields
         form={f.rec}
         onChange={(r) => setF((x) => ({ ...x, rec: { ...x.rec, ...r } }))}
         hasSub={!!f.subRtspUrl.trim()}
@@ -773,7 +780,7 @@ export function CameraEditor({
               }
             : undefined
         }
-      />
+      />}
       <div className="grid-2">
         <label className="field">
           <span>Motion detection</span>
@@ -846,12 +853,16 @@ export function CameraEditor({
 }
 
 /** WAVE23(J): "Network camera" or "Use an iPhone", at the top of Add camera. */
-function KindPicker({ kind, onChange, phoneAvailable }: { kind: "rtsp" | "phone"; onChange: (k: "rtsp" | "phone") => void; phoneAvailable?: boolean }) {
+function KindPicker({ kind, onChange, phoneAvailable }: { kind: "rtsp" | "phone" | "mobile"; onChange: (k: "rtsp" | "phone" | "mobile") => void; phoneAvailable?: boolean }) {
   return (
     <div className="seg kind-picker" role="radiogroup" aria-label="Kind of camera">
       <label className={kind === "rtsp" ? "on" : ""}>
         <input type="radio" name="cameraKind" value="rtsp" checked={kind === "rtsp"} onChange={() => onChange("rtsp")} />
         Network camera
+      </label>
+      <label className={kind === "mobile" ? "on" : ""}>
+        <input type="radio" name="cameraKind" value="mobile" checked={kind === "mobile"} onChange={() => onChange("mobile")} />
+        Mobile Camera
       </label>
       <label className={kind === "phone" ? "on" : ""}>
         <input type="radio" name="cameraKind" value="phone" checked={kind === "phone"} onChange={() => onChange("phone")} />

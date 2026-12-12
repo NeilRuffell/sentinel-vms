@@ -43,6 +43,9 @@ type Snapshot struct {
 
 // CameraConfig is one camera as the recorder needs it.
 type CameraConfig struct {
+	Mobile *MobileSettings `json:"mobile,omitempty"`
+
+	Onboard    bool   `json:"onboard,omitempty"`
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	RTSPURL    string `json:"rtspURL"`              // without credentials
@@ -105,6 +108,8 @@ type Applied struct {
 // MARK: - Status (RS → MS)
 
 type ServerStatus struct {
+	Archive *ArchiveHealth `json:"archive,omitempty"`
+
 	ServerID     string                  `json:"serverId"`
 	Version      string                  `json:"version"`
 	Time         int64                   `json:"time"` // Unix ms
@@ -120,6 +125,7 @@ type MediaStatus struct {
 }
 
 type Capabilities struct {
+	Onboard bool `json:"onboard,omitempty"`
 	// Detection: ffmpeg is available (motion detection, event snapshots).
 	Detection bool `json:"detection"`
 	// Objects: the person/vehicle detector is loaded.
@@ -189,6 +195,9 @@ const (
 // Event is one message from a recorder's event stream. Exactly one of the
 // pointer fields is set, matching Type.
 type Event struct {
+	Inventory *MobileInventory `json:"inventory,omitempty"`
+	Mobile    *MobileSegment   `json:"mobile,omitempty"`
+
 	ID       string `json:"id"` // idempotency key
 	Type     string `json:"type"`
 	ServerID string `json:"serverId,omitempty"`
@@ -435,6 +444,8 @@ type RangeArgs struct {
 }
 
 type Span struct {
+	Location string `json:"location,omitempty"`
+
 	Start int64   `json:"start"` // Unix ms
 	End   int64   `json:"end"`
 	Media float64 `json:"media"`          // seconds into playback.m3u8 for the same window

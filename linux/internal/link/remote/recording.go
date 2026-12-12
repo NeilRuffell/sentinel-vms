@@ -494,6 +494,9 @@ func (c *Client) session(ctx context.Context) error {
 	go func() {
 		c.Status(c.Recorder.Status())
 		c.Recorder.Replay(sctx) // what queued up while disconnected
+		if reconciler, ok := c.Recorder.(interface{ ReconcileMobile(context.Context) }); ok {
+			reconciler.ReconcileMobile(sctx)
+		}
 	}()
 
 	for {

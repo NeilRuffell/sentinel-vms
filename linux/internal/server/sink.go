@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"sentinel-linux/internal/bus"
 	"sentinel-linux/internal/link"
 	"sentinel-linux/internal/store"
 )
@@ -28,6 +29,43 @@ type sink struct{ s *Server }
 func (k sink) Event(ctx context.Context, e link.Event) error {
 	s := k.s
 	switch e.Type {
+	case link.EventMobileInventory:
+		if err := s.Store.ReconcileMobile(ctx, e.ServerID, e.CameraID, e.Inventory); err != nil {
+			return err
+		}
+		bus.Publish(s.Bus, TopicRecordingChanged, e.CameraID)
+		return nil
+	case link.EventArchiveExpired:
+		if e.Mobile == nil || e.Ephemeral {
+			return fmt.Errorf("invalid archive expiry")
+		}
+		_, err := s.Store.DB.ExecContext(ctx, `UPDATE mobile_segments SET expired=1,archive_recorder_id=NULL WHERE camera_id=? AND id=? AND archive_recorder_id=? AND EXISTS(SELECT 1 FROM recording_servers WHERE id=? AND revoked_at=0)`, e.CameraID, e.Mobile.ID, e.ServerID, e.ServerID)
+		if err == nil {
+			bus.Publish(s.Bus, TopicRecordingChanged, e.CameraID)
+		}
+		return err
+	case link.EventMobileRemoved:
+		if e.Mobile == nil || e.Ephemeral {
+			return fmt.Errorf("invalid removal")
+		}
+		res, err := s.Store.DB.ExecContext(ctx, `UPDATE mobile_segments SET onboard=0 WHERE camera_id=? AND id=? AND committed_at IS NOT NULL AND EXISTS (SELECT 1 FROM cameras c JOIN recording_servers r ON r.id=c.recorder_id WHERE c.id=? AND c.recorder_id=? AND r.revoked_at=0)`, e.CameraID, e.Mobile.ID, e.CameraID, e.ServerID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("removal refused")
+		}
+		bus.Publish(s.Bus, TopicRecordingChanged, e.CameraID)
+		return nil
+	case link.EventMobileSegment:
+		if e.Ephemeral || e.Mobile == nil {
+			return fmt.Errorf("invalid mobile event")
+		}
+		if err := s.Store.RegisterMobileSegment(ctx, e.ServerID, e.CameraID, *e.Mobile); err != nil {
+			return err
+		}
+		bus.Publish(s.Bus, TopicRecordingChanged, e.CameraID)
+		return nil
 	case link.EventActivity:
 		if e.Activity != nil {
 			s.publishActivity(e.CameraID, e.Activity.Kind)

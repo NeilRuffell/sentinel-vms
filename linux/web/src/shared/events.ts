@@ -20,6 +20,7 @@ export type StreamMessage =
   | { type: "hello"; at: number; data: { user: User; topics: string[]; serverVersion: string } }
   | { type: "alarm.new" | "alarm.updated"; at: number; data: Alarm }
   | { type: "event.new" | "event.updated"; at: number; data: Event }
+  | { type: "recording.changed"; at: number; data: { cameraId: string } }
   | { type: "camera.status"; at: number; data: { cameraId: string; online: boolean } }
   | { type: "camera.activity"; at: number; data: { cameraId: string; kind: string } }
   | { type: "config.changed"; at: number; data: { cameraIds: string[] } }

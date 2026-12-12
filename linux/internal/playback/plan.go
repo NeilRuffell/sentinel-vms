@@ -36,13 +36,22 @@ func (f *File) End() time.Time {
 	return f.ModTime
 }
 
-var namePattern = regexp.MustCompile(`^(\d{8}-\d{6})-(\d+)\.mp4$`)
+var namePattern = regexp.MustCompile(`^(\d{8}-\d{6})[-.](\d+)(Z?)\.mp4$`)
 
 // ParseName reads a segment's start from MediaMTX's recordPath name
-// %Y%m%d-%H%M%S-%f (%f = microseconds), written in the server's local time.
+// Legacy names use local time. Explicit Z timestamps always use UTC,
+// including during repeated or skipped local hours at DST boundaries.
 func ParseName(name string, loc *time.Location) (time.Time, bool) {
 	m := namePattern.FindStringSubmatch(name)
 	if m == nil {
+		return time.Time{}, false
+	}
+	if m[3] == "Z" {
+		if len(m[2]) > 9 {
+			return time.Time{}, false
+		}
+		loc = time.UTC
+	} else if name[len(m[1])] != '-' {
 		return time.Time{}, false
 	}
 	t, err := time.ParseInLocation("20060102-150405", m[1], loc)

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -95,7 +96,20 @@ func (s *Server) cutEvidenceWith(ctx context.Context, cameraID string, fromMs, t
 		args.Watermark = opts.watermarkText(who, time.Now(), caseID)
 	}
 	var res link.ExportResult
-	if err := s.command(ctx, rid, link.CmdExportClip, args, &res); err != nil {
+	var mobile *os.File
+	cam, err := s.Store.Camera(ctx, cameraID)
+	if err == nil && cam.Mobile != nil {
+		mobile, _, res, err = s.mobileCut(ctx, cam, args, false)
+		if err == nil {
+			defer mobile.Close()
+			if dest := cam.Mobile.ArchiveRecorderID; dest != "" && s.recorderConnected(dest) {
+				rid = dest
+			}
+		}
+	} else if err == nil || errors.Is(err, store.ErrNotFound) {
+		err = s.command(ctx, rid, link.CmdExportClip, args, &res)
+	}
+	if err != nil {
 		task.Fail(err)
 		return nil, err
 	}
@@ -104,7 +118,13 @@ func (s *Server) cutEvidenceWith(ctx context.Context, cameraID string, fromMs, t
 		caseID = s.Store.NextCaseID(ctx, time.Now())
 	}
 	var f link.EvidenceFile
-	if err := s.command(ctx, rid, link.CmdEvidenceAdopt, link.EvidenceAdoptArgs{Token: res.Token, CaseID: caseID}, &f); err != nil {
+	if mobile != nil {
+		f = link.EvidenceFile{File: caseID + ".mp4", Size: res.Size, SHA256: res.SHA256}
+		_, err = s.uploadMacEvidence(ctx, rid, &store.Evidence{CaseID: caseID, Size: res.Size, SHA256: res.SHA256}, mobile)
+	} else {
+		err = s.command(ctx, rid, link.CmdEvidenceAdopt, link.EvidenceAdoptArgs{Token: res.Token, CaseID: caseID}, &f)
+	}
+	if err != nil {
 		task.Fail(err)
 		return nil, err
 	}

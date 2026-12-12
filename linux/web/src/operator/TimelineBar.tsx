@@ -1,3 +1,4 @@
+import { sourceLabel, SourceLegend } from "../shared/RecordingSource";
 // The playback timeline bar: a ruler centered on the playhead that pans by
 // drag (scrubbing every tile) and zooms with the wheel or a pinch from one
 // minute to 24 hours, the selected camera's recordings and event/alarm
@@ -273,11 +274,11 @@ export default function TimelineBar(p: TimelineBarProps) {
           {p.lane?.spans.filter(inView).map((r, i) => {
             const b = band(r);
             const low = r.quality === "low";
-            return b && <div key={i} className={`tl-band${low ? " low" : ""}`} style={b} title={low ? "Low-res" : undefined} />;
+            return b && <div key={i} data-location={r.location} role={r.location ? "img" : undefined} aria-label={sourceLabel(r)} className={`tl-band${low ? " low" : ""}`} style={b} title={sourceLabel(r)} />;
           })}
           {p.lane?.pending.filter(inView).map((r, i) => {
             const b = band(r);
-            return b && <div key={`p${i}`} className="tl-band pending" style={b} />;
+            return b && <div key={`p${i}`} data-location={r.location} role={r.location ? "img" : undefined} aria-label={sourceLabel(r)} title={sourceLabel(r)} className="tl-band pending" style={b} />;
           })}
           {p.lane?.edge?.filter(inView).map((r, i) => {
             const b = band(r);
@@ -336,6 +337,7 @@ export default function TimelineBar(p: TimelineBarProps) {
       <div className="tl-transport">
         <div className="tl-left muted small">
           <span className="tl-name">{p.lane?.name ?? ""}</span>
+          {p.lane && <SourceLegend spans={[...p.lane.spans, ...p.lane.pending]} />}
           {(hasLowRes(p.lane?.spans ?? []) || hasLowRes(p.anyLane)) && (
             <span className="tl-legend" title="Low-res: the camera's sub-stream, recorded around the clock. Full-res: around events.">
               <i className="tl-key" aria-hidden="true" />

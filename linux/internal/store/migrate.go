@@ -13,19 +13,21 @@ import (
 // SchemaVersion is the PRAGMA user_version this build writes. 0 is every
 // 0.x data directory (before the platform split).
 //
-//	1  platform phase 1: link_inbox (management side's record of recorder
-//	   events already handled, so redelivery from the outbox is harmless).
-//	   The recording side adds its own outbox table on the same file in
-//	   --role all (see package recorder).
-//	2  API v2: api_tokens (bearer access + rotating refresh tokens).
-//	3  platform phases 2–3: recording server registry and enrollment tokens,
-//	   camera → recording server assignment (and its history, so footage
-//	   stays findable after a move), evidence location, camera groups and
-//	   user scopes, directory users, saved views, forwarded audit entries.
-//	4  HomeKit bridge: homekit_state (the HAP library's keypair, pairings and
-//	   config number), homekit_aids (camera → accessory id, never reused) and
-//	   the per-camera cameras.homekit switch.
-const SchemaVersion = 5
+//		1  platform phase 1: link_inbox (management side's record of recorder
+//		   events already handled, so redelivery from the outbox is harmless).
+//		   The recording side adds its own outbox table on the same file in
+//		   --role all (see package recorder).
+//		2  API v2: api_tokens (bearer access + rotating refresh tokens).
+//		3  platform phases 2–3: recording server registry and enrollment tokens,
+//		   camera → recording server assignment (and its history, so footage
+//		   stays findable after a move), evidence location, camera groups and
+//		   user scopes, directory users, saved views, forwarded audit entries.
+//		4  HomeKit bridge: homekit_state (the HAP library's keypair, pairings and
+//		   config number), homekit_aids (camera → accessory id, never reused) and
+//		   the per-camera cameras.homekit switch.
+//	 5  operator views
+//	 6  mobile settings, recorder assignment and segment inventory
+const SchemaVersion = 6
 
 type migration struct {
 	version int
@@ -129,6 +131,25 @@ ALTER TABLE cameras ADD COLUMN homekit INTEGER NOT NULL DEFAULT 1;`},
 ALTER TABLE saved_views ADD COLUMN group_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE saved_views ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE saved_views ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;`},
+	{6, "mobile camera inventory", `
+ALTER TABLE cameras ADD COLUMN mobile_settings TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS mobile_segments (
+ camera_id TEXT NOT NULL REFERENCES cameras(id) ON DELETE CASCADE,
+ id TEXT NOT NULL, name TEXT NOT NULL, fragments BLOB NOT NULL, start_ns INTEGER NOT NULL, duration_ns INTEGER NOT NULL,
+ size INTEGER NOT NULL, sha256 TEXT NOT NULL, low INTEGER NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 0, missing INTEGER NOT NULL DEFAULT 0,
+ onboard INTEGER NOT NULL DEFAULT 1, archive_recorder_id TEXT, committed_at INTEGER, expired INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(camera_id,name,low), PRIMARY KEY(camera_id,id)
+);
+CREATE INDEX IF NOT EXISTS mobile_capture ON mobile_segments(camera_id,start_ns);
+
+CREATE UNIQUE INDEX IF NOT EXISTS mobile_device_owner ON cameras(recorder_id) WHERE mobile_settings!='';
+ CREATE TRIGGER IF NOT EXISTS mobile_owner_insert BEFORE INSERT ON cameras
+ WHEN EXISTS(SELECT 1 FROM cameras WHERE recorder_id=NEW.recorder_id AND (mobile_settings!='' OR NEW.mobile_settings!=''))
+ BEGIN SELECT RAISE(ABORT,'onboard device already assigned'); END;
+ CREATE TRIGGER IF NOT EXISTS mobile_owner_update BEFORE UPDATE OF recorder_id ON cameras
+ WHEN (OLD.mobile_settings!='' AND NEW.recorder_id!=OLD.recorder_id) OR EXISTS(SELECT 1 FROM cameras WHERE recorder_id=NEW.recorder_id AND id!=NEW.id AND mobile_settings!='')
+ BEGIN SELECT RAISE(ABORT,'onboard device assignment conflict'); END;`},
 }
 
 // prepareMigration runs before Open touches the schema. For a database

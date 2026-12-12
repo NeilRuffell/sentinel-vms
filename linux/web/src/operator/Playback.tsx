@@ -282,6 +282,17 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
     [clock, steerAll],
   );
 
+  // Refresh the play window and the visible day independently of seeking.
+  const refreshDay = useRef<() => void>(() => {});
+  useEffect(() => data.subscribe((message) => {
+    if (message.type !== "recording.changed" && message.type !== "recorder.status" && message.type !== "lagged") return;
+    const affected = camsRef.current.filter(c => c.mobile && (message.type === "lagged" ||
+      (message.type === "recording.changed" ? message.data.cameraId === c.id : message.data.recorderId === c.recorderId)));
+    if (!affected.length) return;
+    refreshDay.current();
+    if (clock.position !== null) for (const c of affected) loadPlay(c.id, clock.position, true);
+  }), [data, clock, loadPlay]);
+
   // The day's timelines; today's are re-read every 30 s.
   useEffect(() => {
     if (!camIds) {
@@ -319,10 +330,12 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
           seek(start);
         })
         .catch((e) => alive && setError(errorMessage(e)));
+    refreshDay.current = () => void read(false);
     void read(true);
     const t = dayBounds(Date.now())[0] === day ? setInterval(() => void read(false), 30_000) : undefined;
     return () => {
       alive = false;
+      refreshDay.current = () => {};
       clearInterval(t);
     };
   }, [camIds, day, dayEnd, client, clock, seek, reload]);
@@ -398,6 +411,8 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
     setExported("");
     setProgress(0);
     try {
+      if (timelines[selCam.id]?.pending.some(p => p.location === "unavailable" && p.start < range.end && p.end > range.start))
+        throw new Error("Some onboard footage is unavailable. Reconnect the device before exporting.");
       const files = await exportWindow({
         client,
         camera: selCam,

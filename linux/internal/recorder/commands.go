@@ -20,6 +20,16 @@ func (r *Recorder) Command(ctx context.Context, c link.Command) (link.Result, er
 		return link.Fail(c, link.CodeBadRequest, "invalid arguments: "+err.Error())
 	}
 	switch c.Type {
+	case link.CmdMobileArchive:
+		var a link.ArchivePart
+		if err := c.Decode(&a); err != nil {
+			return bad(err), nil
+		}
+		p, err := r.archivePart(ctx, a)
+		if err != nil {
+			return link.Fail(c, link.CodeInternal, "archive part refused"), nil
+		}
+		return link.OK(c, p), nil
 	case link.CmdRecordings:
 		var a link.RecordingsArgs
 		if err := c.Decode(&a); err != nil {

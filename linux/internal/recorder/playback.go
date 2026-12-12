@@ -169,6 +169,11 @@ func (r *Recorder) timeline(a link.RangeArgs) (link.Timeline, error) {
 		tl.Spans = append(tl.Spans, link.Span{Start: ms(sp.Start), End: ms(sp.End), Media: sp.Media.Seconds(),
 			Edge: r.isEdgeFile(a.CameraID, f), Quality: f.Quality()}) // WAVE9(C): edgefill.go
 	}
+	if r.Media != nil && r.Media.Onboard {
+		for i := range tl.Spans {
+			tl.Spans[i].Location = "onboard"
+		}
+	}
 	// Segments that hold no playable fragment yet (just started, or not fMP4)
 	// still show as recorded so the bar has no false gaps.
 	var newest time.Time
@@ -260,7 +265,7 @@ func (r *Recorder) handlePlaybackPiece(w http.ResponseWriter, req *http.Request)
 	q := req.URL.Query()
 	first, err1 := strconv.Atoi(q.Get("first"))
 	last, err2 := strconv.Atoi(q.Get("last"))
-	if !cameraIDPattern.MatchString(id) || !segmentPattern.MatchString(name) || err1 != nil || err2 != nil {
+	if !cameraIDPattern.MatchString(id) || !videogw.ValidSegmentName(name) || err1 != nil || err2 != nil {
 		writeError(w, http.StatusBadRequest, "bad piece")
 		return
 	}
@@ -297,7 +302,7 @@ func (r *Recorder) handlePlaybackPiece(w http.ResponseWriter, req *http.Request)
 // without such tracks are mapped by byte range instead (/recordings/).
 func (r *Recorder) handlePlaybackInit(w http.ResponseWriter, req *http.Request) {
 	id, name := req.PathValue("id"), req.PathValue("file")
-	if !cameraIDPattern.MatchString(id) || !segmentPattern.MatchString(name) {
+	if !cameraIDPattern.MatchString(id) || !videogw.ValidSegmentName(name) {
 		writeError(w, http.StatusBadRequest, "bad recording path")
 		return
 	}

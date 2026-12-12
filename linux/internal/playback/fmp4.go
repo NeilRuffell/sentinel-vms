@@ -151,6 +151,12 @@ func (ix *Index) Extend(r io.ReaderAt, size int64) error {
 func (ix *Index) Playable() bool { return ix != nil && ix.hasMoov && len(ix.Fragments) > 0 }
 
 // end is where the timing track stands after the last fragment.
+// Complete additionally requires a closed box boundary and no trailing
+// fragment waiting for its media payload.
+func (ix *Index) Complete(size int64) bool {
+	return ix.Playable() && ix.parsed == size && ix.pending < 0
+}
+
 func (ix *Index) end() time.Duration {
 	if n := len(ix.Fragments); n > 0 {
 		return ix.Fragments[n-1].Time + ix.Fragments[n-1].Dur
@@ -409,3 +415,28 @@ func (ix *Index) toDuration(ticks uint64) time.Duration {
 	ts := uint64(ix.Timescale)
 	return time.Duration(ticks/ts)*time.Second + time.Duration((ticks%ts)*uint64(time.Second)/ts)
 }
+
+// ValidInventoryIndex bounds untrusted metadata before playlist planning.
+// It confers no authority to read byte ranges. Pieces are still cut from
+// the recorder's own index.
+func ValidInventoryIndex(fs []Fragment, size int64, duration time.Duration) bool {
+	if len(fs) == 0 || len(fs) > 8192 {
+		return false
+	}
+	end := int64(0)
+	var prev time.Duration
+	key := false
+	for _, f := range fs {
+		if f.Offset < end || f.Size <= 0 || f.Size > size || f.Offset > size-f.Size || f.Time < prev || f.Time > time.Duration(1<<62) || f.Dur <= 0 || f.Dur > 24*time.Hour || f.KeyOff < 0 || f.KeyOff > f.Dur {
+			return false
+		}
+		end = f.Offset + f.Size
+		prev = f.Time
+		key = key || f.Key
+	}
+	ix := Index{Fragments: fs}
+	return key && ix.Duration() == duration
+}
+
+// PlanningIndex is only for BuildPlan with persisted validated metadata.
+func PlanningIndex(fs []Fragment) *Index { return &Index{Fragments: fs, hasMoov: true} }

@@ -16,11 +16,11 @@ import (
 	"sentinel-linux/internal/detect"
 	"sentinel-linux/internal/link"
 	"sentinel-linux/internal/store"
+	"sentinel-linux/internal/videogw"
 )
 
 var (
 	cameraIDPattern  = regexp.MustCompile(`^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$`)
-	segmentPattern   = regexp.MustCompile(`^\d{8}-\d{6}-\d+\.mp4$`)
 	hlsFilePattern   = regexp.MustCompile(`^[A-Za-z0-9_.-]+\.(m3u8|ts|mp4|m4s)$`)
 	defaultRetention = "7"
 )
@@ -65,7 +65,7 @@ func (s *Server) snapshot(ctx context.Context, recorderID string, cams []store.C
 			continue
 		}
 		snap.Cameras = append(snap.Cameras, link.CameraConfig{
-			ID: c.ID, Name: c.Name, RTSPURL: c.RTSPURL, SubRTSPURL: c.SubRTSPURL, Username: c.Username, Password: pass,
+			Mobile: c.Mobile, Onboard: c.Mobile != nil, ID: c.ID, Name: c.Name, RTSPURL: c.RTSPURL, SubRTSPURL: c.SubRTSPURL, Username: c.Username, Password: pass,
 			Recording: c.Recording, RetentionDays: c.RetentionDays, MotionLevel: c.MotionLevel,
 			ONVIFURL: c.ONVIFURL, CameraAnalytics: c.CameraAnalytics, ImportedRecordingsPath: imported[c.ID],
 			Zones: store.LinkZones(zones[c.ID]), AudioDetect: audioThreshold(c), // audio.go
@@ -276,7 +276,15 @@ func (s *Server) saveCamera(r *http.Request, id string, in store.CameraInput) (*
 		if before, err = s.Store.Camera(r.Context(), id); err != nil {
 			return nil, err
 		}
+		if before.Mobile != nil && in.Mobile == nil {
+			return nil, inputError{"mobile cameras require the v2 editor"}
+		}
 		in.Source = before.Source // a camera's source never changes (WAVE23)
+	}
+	if id == "" && in.Mobile == nil {
+		if st, _ := s.statusOf(in.RecorderID); st.Capabilities.Onboard {
+			return nil, inputError{"dedicated onboard recorder"}
+		}
 	}
 	if err := normalizeCamera(&in); err != nil {
 		return nil, inputError{err.Error()}
@@ -400,6 +408,9 @@ func (s *Server) handleListRecordings(w http.ResponseWriter, r *http.Request) {
 // every recording server it has been on that is connected now (footage
 // stays where it was recorded when a camera moves).
 func (s *Server) listSegments(ctx context.Context, id string) ([]segment, error) {
+	if cam, err := s.Store.Camera(ctx, id); err == nil && cam.Mobile != nil {
+		return s.mobileRecordings(ctx, cam)
+	}
 	out := []segment{}
 	var firstErr error
 	asked := 0
@@ -449,8 +460,15 @@ func (s *Server) handleRecordingFile(w http.ResponseWriter, r *http.Request) {
 // serveRecording streams one segment from the recording server, with Range
 // support so players can seek.
 func (s *Server) serveRecording(w http.ResponseWriter, r *http.Request, id, file string) {
-	if !cameraIDPattern.MatchString(id) || !segmentPattern.MatchString(file) {
+	if !cameraIDPattern.MatchString(id) || !videogw.ValidSegmentName(file) {
 		writeError(w, http.StatusBadRequest, "bad recording path")
+		return
+	}
+	if cam, err := s.Store.Camera(r.Context(), id); err == nil && cam.Mobile != nil {
+		r2 := r.Clone(r.Context())
+		r2.URL = &url.URL{Path: "/recordings/" + id + "/" + file}
+		r2.RequestURI = r2.URL.Path
+		s.mobileVideo(w, r2, cam)
 		return
 	}
 	s.serveVideoPath(w, r, s.segmentRecorder(r.Context(), id, file), "/recordings/"+id+"/"+file, nil)

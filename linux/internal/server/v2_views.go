@@ -121,6 +121,8 @@ type v2CameraStatus struct {
 }
 
 type v2Camera struct {
+	Mobile *store.MobileSettings `json:"mobile,omitempty"`
+
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Location      string `json:"location"`
@@ -178,7 +180,7 @@ func toV2Camera(c *store.Camera, rs link.ServerStatus, connected bool) v2Camera 
 		Username: c.Username, HasPassword: c.HasPassword, Recording: c.Recording, RetentionDays: c.RetentionDays,
 		FPS: c.FPS, MotionLevel: c.MotionLevel, AlertOn: alertOnName(c.AlertOn), ONVIFURL: c.ONVIFURL,
 		CameraAnalytics: c.CameraAnalytics, SortOrder: c.SortOrder, CreatedAt: secToMs(c.CreatedAt),
-		RecorderID:    c.RecorderID,
+		RecorderID: c.RecorderID, Mobile: c.Mobile,
 		RecordingMode: c.RecordingMode, EffectiveRecordingMode: c.EffectiveRecordingMode, RecordTrigger: c.RecordTrigger,
 		PreRollSeconds: c.PreRollSeconds, PostRollSeconds: c.PostRollSeconds, LowResRetentionDays: c.LowResRetentionDays,
 		AudioDetect: c.AudioDetect, AudioThresholdDB: c.AudioThresholdDB, LoiterSeconds: c.LoiterSeconds,

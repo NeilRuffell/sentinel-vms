@@ -4488,6 +4488,7 @@ components:
         - `hello`: `{ "user": User, "topics": [string], "serverVersion": string }`
         - `alarm.new`, `alarm.updated`: `Alarm`
         - `event.new`, `event.updated`: `Event`
+        - `recording.changed`: `{ "cameraId" }` (topic `camera`, re-read timeline)
         - `camera.status`: `{ "cameraId", "online" }` (sent on change only)
         - `camera.activity`: `{ "cameraId", "kind" }` (topic `activity`)
         - `config.changed`: `{ "cameraIds": [string] }` (re-read cameras)
@@ -4496,7 +4497,7 @@ components:
       properties:
         type:
           type: string
-          enum: [hello, alarm.new, alarm.updated, event.new, event.updated, camera.status, camera.activity, config.changed, recorder.status, lagged]
+          enum: [hello, alarm.new, alarm.updated, event.new, event.updated, camera.status, recording.changed, camera.activity, config.changed, recorder.status, lagged]
         at: { type: integer, format: int64 }
         data: {}
 
@@ -4532,10 +4533,22 @@ components:
         recorderId: { type: string }
 
     # cameras
+    MobileSettings:
+      type: object
+      description: Optional onboard recording policy. Supply the whole policy on change. recorderId identifies the enrolled onboard recorder.
+      additionalProperties: false
+      properties:
+        automaticArchive: { type: boolean, default: false }
+        archiveRecorderId: { type: string }
+        approvedNetworks: { type: array, maxItems: 32, uniqueItems: true, items: { type: string, format: uuid }, description: Approved NetworkManager connection UUIDs }
+        retention: { type: string, enum: [keep, delete, delay], default: keep }
+        delayHours: { type: integer, minimum: 0, maximum: 87600 }
+        persistentMetadata: { type: boolean, default: true, description: Show last-known inventory when disconnected }
     Camera:
       type: object
       required: [id, name, location, rtspUrl, subRtspUrl, username, hasPassword, recording, retentionDays, recordingMode, effectiveRecordingMode, recordTrigger, preRollSeconds, postRollSeconds, lowResRetentionDays, fps, motionLevel, alertOn, onvifUrl, cameraAnalytics, sortOrder, createdAt, recorderId, groupIds, status]
       properties:
+        mobile: { $ref: "#/components/schemas/MobileSettings" }
         id: { type: string }
         name: { type: string }
         location: { type: string }
@@ -4623,6 +4636,7 @@ components:
       additionalProperties: false
       required: [name, rtspUrl]
       properties:
+        mobile: { $ref: "#/components/schemas/MobileSettings" }
         name: { type: string }
         location: { type: string }
         rtspUrl: { type: string, description: "credentials typed into the URL move into username/password" }
@@ -4650,6 +4664,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        mobile: { $ref: "#/components/schemas/MobileSettings" }
         source: { type: string, enum: [rtsp, phone], description: "can't change; accepted when it matches the camera's" }
         name: { type: string }
         location: { type: string }
@@ -4682,6 +4697,7 @@ components:
       properties:
         start: { type: integer, format: int64 }
         end: { type: integer, format: int64 }
+        location: { type: string, enum: [onboard, unavailable, archive, both], description: Mobile recording location. Unavailable spans are last-known inventory. }
         media: { type: number, description: seconds into the playback playlist for the same window (of the same recorderId) }
         recorderId: { type: string, description: recording server that has this footage }
         edge: { type: boolean, description: "footage recovered from the camera's SD card (edge recovery); absent = recorded live" }
@@ -5271,6 +5287,14 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
+        archive:
+          type: object
+          description: Latest onboard recording server report. Last commit is in Unix milliseconds or zero.
+          required: [backlog, lastCommit, paused]
+          properties:
+            backlog: { type: integer }
+            lastCommit: { type: integer, format: int64 }
+            paused: { type: boolean }
         local: { type: boolean, description: runs inside the management server's process }
         publicUrl: { type: string }
         enrolledAt: { type: integer, format: int64 }
@@ -5296,6 +5320,7 @@ components:
           type: object
           required: [detection, objects, webrtc]
           properties:
+            onboard: { type: boolean }
             detection: { type: boolean }
             objects: { type: boolean }
             webrtc: { type: boolean }

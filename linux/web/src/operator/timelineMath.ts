@@ -81,6 +81,7 @@ export function ticks(start: number, end: number, step: number): Tick[] {
 }
 
 export interface Range {
+  location?: import("../shared/api").Timeline["spans"][number]["location"];
   start: number;
   end: number;
   /** Wave 22: "low" = the 24/7 sub-stream of a dual-mode camera. Absent = full. */
@@ -124,6 +125,9 @@ function subtract(low: Range[], full: Range[]): Range[] {
  * `quality`, as before.
  */
 export function mergeSpans(spans: Range[], tolerance = 1000): Range[] {
+  // Preserve mobile source transitions. Joining a band across a handoff
+  // would incorrectly label the whole interval as one location.
+  if (spans.some(s => s.location)) return spans.filter(s => s.end > s.start).sort((a,b) => a.start - b.start);
   const full = mergeRaw(spans.filter((s) => s.quality !== "low"), tolerance);
   const lowSpans = spans.filter((s) => s.quality === "low");
   if (!lowSpans.length) return full;

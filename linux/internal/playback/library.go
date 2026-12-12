@@ -2,9 +2,11 @@ package playback
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +16,10 @@ import (
 // timeline or playlist request only parses files that are new or still
 // growing.
 type Library struct {
+	// WriteRun, when present, supplies a complete export run via the video
+	// plane rather than opening a local file.
+	WriteRun func(io.Writer, Run) error
+
 	Root string         // <data>/recordings
 	Loc  *time.Location // time zone of the file names; nil = time.Local
 
@@ -123,7 +129,7 @@ func (l *Library) files(cameraID string, low bool, from, to time.Time) ([]File, 
 			continue
 		}
 		// mtime is when the segment was last written, i.e. about its end.
-		if info.ModTime().Add(time.Minute).Before(from) {
+		if !strings.HasSuffix(e.Name(), "Z.mp4") && info.ModTime().Add(time.Minute).Before(from) {
 			continue
 		}
 		out = append(out, File{Name: e.Name(), Start: start, Size: info.Size(), ModTime: info.ModTime(), Low: low})

@@ -40,6 +40,9 @@ const (
 )
 
 type Server struct {
+	mobileUpload sync.Mutex
+	mobileCutMu  sync.Mutex
+
 	Store   *store.Store
 	WebFS   fs.FS // built dashboard (index.html + assets); nil in API-only dev runs
 	Version string
@@ -49,7 +52,7 @@ type Server struct {
 	// DescribeStream checks guessed second-stream addresses for cameras on
 	// this server (v2_streams.go); nil = onvif.DescribeVideo. Tests fake it.
 	DescribeStream onvif.DescribeFunc
-	dir     dirState   // directory sign-in: LDAP, OIDC (v2_directory.go)
+	dir            dirState // directory sign-in: LDAP, OIDC (v2_directory.go)
 
 	// iPhone companion
 	Tunnel     *tunnel.Tunnel  // nil = remote access unsupported
