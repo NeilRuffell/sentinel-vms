@@ -100,6 +100,7 @@ func approvedTailnet(run func(string, ...string) string, ip string, allowed []st
 		Name      string   `json:"ifname"`
 		Flags     []string `json:"flags"`
 		State     string   `json:"operstate"`
+		LinkType  string   `json:"link_type"`
 		Addresses []struct {
 			Local netip.Addr `json:"local"`
 		} `json:"addr_info"`
@@ -127,7 +128,11 @@ func approvedTailnet(run func(string, ...string) string, ip string, allowed []st
 		}
 		// A disconnected Ethernet port may be administratively up. Ignore
 		// only a positively down link without carrier or assigned addresses.
-		if l.State == "DOWN" && !slices.Contains(l.Flags, "LOWER_UP") && len(l.Addresses) == 0 {
+		// Ethernet gadgets can retain addresses while explicitly reporting
+		// NO-CARRIER. They cannot carry packets until carrier returns; the
+		// periodic policy check will then require approval for that link.
+		if l.State == "DOWN" && !slices.Contains(l.Flags, "LOWER_UP") &&
+			(len(l.Addresses) == 0 || l.LinkType == "ether" && slices.Contains(l.Flags, "NO-CARRIER")) {
 			continue
 		}
 		if !approvedPhysical(run, l.Name, allowed) {
