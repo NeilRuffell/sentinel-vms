@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -27,6 +28,15 @@ func approvedInterface(ctx context.Context, ip string, allowed []string) string 
 		}
 		return strings.TrimSpace(string(b))
 	}
+	dev := approvedRoute(run, ip, allowed)
+	if ctx.Err() != nil {
+		return ""
+	}
+	return dev
+}
+
+// Keep the OS queries injectable for deterministic route-policy tests.
+func approvedRoute(run func(string, ...string) string, ip string, allowed []string) string {
 	var routes []struct {
 		Dev string `json:"dev"`
 	}
@@ -37,13 +47,95 @@ func approvedInterface(ctx context.Context, ip string, allowed []string) string 
 	if dev == "" || strings.HasPrefix(dev, "-") {
 		return ""
 	}
-	// Only a positively identified, explicitly unmetered physical uplink.
-	// A VPN route alone says nothing about the underlying network.
-	fields := strings.Split(run("nmcli", "-g", "GENERAL.TYPE,GENERAL.CON-UUID,GENERAL.METERED", "device", "show", dev), "\n")
-	if len(fields) != 3 || !allowedUplink(fields[0], fields[1], fields[2], allowed) {
+	if dev == "tailscale0" {
+		if approvedTailnet(run, ip, allowed) {
+			return dev // bind to the tunnel, never bypass it
+		}
 		return ""
 	}
-	return dev
+	if approvedPhysical(run, dev, allowed) {
+		return dev
+	}
+	return ""
+}
+
+func approvedPhysical(run func(string, ...string) string, dev string, allowed []string) bool {
+	if dev == "" || strings.HasPrefix(dev, "-") {
+		return false
+	}
+	fields := strings.Split(run("nmcli", "-g", "GENERAL.TYPE,GENERAL.CON-UUID,GENERAL.METERED", "device", "show", dev), "\n")
+	return len(fields) == 3 && allowedUplink(fields[0], fields[1], fields[2], allowed)
+}
+
+// A Tailscale peer can move between direct and relay transports. The peer's
+// last direct endpoint or the system default route cannot prove which uplink
+// carries the next packet. Allow this narrowly scoped TUN case only if every
+// other potentially usable link is an approved, explicitly unmetered physical
+// connection. Ambiguous, unmanaged and additional VPN links fail closed.
+// This is a periodically sampled policy, not a kernel-level egress guard.
+func approvedTailnet(run func(string, ...string) string, ip string, allowed []string) bool {
+	dest, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	var status struct {
+		BackendState string
+		Self         struct{ TailscaleIPs []netip.Addr }
+		Peer         map[string]struct{ TailscaleIPs []netip.Addr }
+	}
+	if json.Unmarshal([]byte(run("tailscale", "status", "--json")), &status) != nil || status.BackendState != "Running" {
+		return false
+	}
+	peer := false
+	for _, p := range status.Peer {
+		if slices.Contains(p.TailscaleIPs, dest) {
+			peer = true
+			break
+		}
+	}
+	if !peer { // Do not extend approval to exit nodes or subnet routes.
+		return false
+	}
+	var links []struct {
+		Name      string   `json:"ifname"`
+		Flags     []string `json:"flags"`
+		State     string   `json:"operstate"`
+		Addresses []struct {
+			Local netip.Addr `json:"local"`
+		} `json:"addr_info"`
+	}
+	if json.Unmarshal([]byte(run("ip", "-j", "address", "show", "up")), &links) != nil || len(links) == 0 {
+		return false
+	}
+	physical, tunnel := false, false
+	seen := map[string]bool{}
+	for _, l := range links {
+		if l.Name == "" || seen[l.Name] || !slices.Contains(l.Flags, "UP") {
+			return false
+		}
+		seen[l.Name] = true
+		if slices.Contains(l.Flags, "LOOPBACK") {
+			continue
+		}
+		if l.Name == "tailscale0" {
+			for _, a := range l.Addresses {
+				if a.Local.IsValid() && slices.Contains(status.Self.TailscaleIPs, a.Local) {
+					tunnel = true
+				}
+			}
+			continue
+		}
+		// A disconnected Ethernet port may be administratively up. Ignore
+		// only a positively down link without carrier or assigned addresses.
+		if l.State == "DOWN" && !slices.Contains(l.Flags, "LOWER_UP") && len(l.Addresses) == 0 {
+			continue
+		}
+		if !approvedPhysical(run, l.Name, allowed) {
+			return false
+		}
+		physical = true
+	}
+	return tunnel && physical
 }
 
 func allowedUplink(kind, uuid, metered string, allowed []string) bool {
@@ -77,23 +169,33 @@ func approvedDial(lifetime context.Context, allowed []string) func(context.Conte
 			if err != nil {
 				return nil, err
 			}
-			go func() {
-				tick := time.NewTicker(500 * time.Millisecond)
-				defer tick.Stop()
-				for {
-					select {
-					case <-lifetime.Done():
-						return
-					case <-tick.C:
-						if approvedInterface(lifetime, dest, allowed) != dev {
-							conn.Close()
-							return
-						}
-					}
-				}
-			}()
+			if approvedInterface(ctx, dest, allowed) != dev {
+				conn.Close()
+				return nil, errors.New("approved route changed during connect")
+			}
+			go monitorApprovedRoute(lifetime, conn, func() bool {
+				return approvedInterface(lifetime, dest, allowed) == dev
+			})
 			return conn, nil
 		}
 		return nil, errors.New("no approved unmetered route")
+	}
+}
+
+// The transfer owns a fresh connection for one part. Close it on a failed
+// policy sample or request cancellation; the next part must dial afresh.
+func monitorApprovedRoute(ctx context.Context, conn net.Conn, approved func() bool) {
+	defer conn.Close()
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if !approved() {
+				return
+			}
+		}
 	}
 }
