@@ -30,6 +30,8 @@ func TestMobileTailnetRoute(t *testing.T) {
 	const wifi = `{"ifname":"wlan0","flags":["UP","LOWER_UP"],"operstate":"UP","addr_info":[{"local":"192.168.1.10"}]}`
 	const eth = `{"ifname":"eth0","flags":["UP","LOWER_UP"],"operstate":"UP","addr_info":[{"local":"10.1.1.10"}]}`
 	const down = `{"ifname":"eth0","flags":["UP"],"operstate":"DOWN","addr_info":[]}`
+	const gadget = `{"ifname":"usb0","flags":["NO-CARRIER","BROADCAST","MULTICAST","UP"],"operstate":"DOWN","link_type":"ether","addr_info":[{"local":"10.12.194.1"}]}`
+	const gadgetUp = `{"ifname":"usb0","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"operstate":"UP","link_type":"ether","addr_info":[{"local":"10.12.194.1"}]}`
 	const otherVPN = `{"ifname":"wg0","flags":["UP","LOWER_UP"],"operstate":"UNKNOWN","addr_info":[{"local":"10.2.0.2"}]}`
 	const loop = `{"ifname":"lo","flags":["UP","LOOPBACK","LOWER_UP"],"operstate":"UNKNOWN"}`
 	list := func(links ...string) string { return "[" + strings.Join(links, ",") + "]" }
@@ -54,6 +56,12 @@ func TestMobileTailnetRoute(t *testing.T) {
 		{"unrecognized peer", "100.90.0.3", "tailscale0", status, list(tunnel, wifi), "wifi\nknown\nno", "", ""},
 		{"subnet route", "192.168.50.2", "tailscale0", status, list(tunnel, wifi), "wifi\nknown\nno", "", ""},
 		{"invalid interface JSON", peer, "tailscale0", status, "{", "wifi\nknown\nno", "", ""},
+		{"disconnected addressed USB gadget", peer, "tailscale0", status, list(loop, tunnel, wifi, down, gadget), "wifi\nknown\nno", "", "tailscale0"},
+		{"USB carrier returns", peer, "tailscale0", status, list(tunnel, wifi, gadgetUp), "wifi\nknown\nno", "", ""},
+		{"USB without explicit no carrier", peer, "tailscale0", status, list(tunnel, wifi, strings.Replace(gadget, "NO-CARRIER", "BROADCAST", 1)), "wifi\nknown\nno", "", ""},
+		{"USB down flag conflicts with carrier", peer, "tailscale0", status, list(tunnel, wifi, strings.Replace(gadget, "NO-CARRIER", "LOWER_UP", 1)), "wifi\nknown\nno", "", ""},
+		{"USB nonether type", peer, "tailscale0", status, list(tunnel, wifi, strings.Replace(gadget, "ether", "none", 1)), "wifi\nknown\nno", "", ""},
+		{"gadget only no physical path", peer, "tailscale0", status, list(tunnel, gadget), "", "", ""},
 		{"duplicate link", peer, "tailscale0", status, list(tunnel, wifi, wifi), "wifi\nknown\nno", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
