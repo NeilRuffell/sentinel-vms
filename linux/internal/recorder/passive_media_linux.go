@@ -60,6 +60,7 @@ func (a *PassiveAgent) openVerified(ctx context.Context,camera,name string)(*pas
 // existing remote.VideoPlane token gateway, never expose Video directly.
 func (a *PassiveAgent) Video() http.Handler {
 	mux:=http.NewServeMux()
+	mux.HandleFunc("GET /live/{id}/{file}",a.servePassiveLive)
 	mux.HandleFunc("GET /recordings/{id}/{file}",a.servePassive)
 	mux.HandleFunc("GET /api/v1/cameras/{id}/init/{file}",a.servePassive)
 	mux.HandleFunc("GET /api/v1/cameras/{id}/pieces/{file}",a.servePassive)

@@ -39,6 +39,7 @@ func run() error {
 	video:=flag.String("video-url","","site-configured agent video origin")
 	cert:=flag.String("tls-cert","","trusted TLS certificate for non-loopback video")
 	key:=flag.String("tls-key","","TLS private key")
+	live:=flag.String("live-hls","","optional existing loopback MediaMTX HLS stream URL, e.g. http://127.0.0.1:8888/dashcam")
 	version:=flag.Bool("version",false,"print version")
 	flag.Parse()
 	if *version {fmt.Println(Version);return nil}
@@ -82,6 +83,7 @@ func run() error {
 	a,err:=recorder.OpenPassiveAgent(d,s,*zone,id.ServerID,Version)
 	if err!=nil {return err}
 	defer a.Close()
+	if err:=a.ConfigureLiveHLS(*live);err!=nil {return err}
 	client:=&remote.Client{ID:id,Recorder:a,Version:Version,VideoURL:*video}
 	mux:=http.NewServeMux()
 	mux.Handle(videogw.Prefix,remote.VideoPlane(a.Video(),a.VideoTokens))

@@ -40,6 +40,7 @@ type PassiveAgent struct {
 	loc *time.Location
 	scanMu sync.Mutex
 	videoSlots chan struct{}
+	live *passiveLive // configured locally before Run or Video
 	lastInventory map[string]bool
 	lastInventoryAt time.Time
 	lastInventoryCamera string
@@ -139,8 +140,9 @@ func (a *PassiveAgent) Status() link.ServerStatus {
 		Capabilities:link.Capabilities{Onboard:true},Cameras:map[string]link.CameraStatus{}}
 	if len(cfg.Cameras)==1 {
 		cam:=cfg.Cameras[0]
-		// Live media is not yet implemented: do not claim stream readiness.
-		out.Cameras[cam.ID]=link.CameraStatus{}
+		// Only actual on-demand live responses establish readiness; never
+		// poll the upstream just to report status.
+		out.Cameras[cam.ID]=a.passiveLiveStatus()
 		h:=link.ArchiveHealth{Paused:r.archivePaused.Load()}
 		if err:=r.store.DB.QueryRow("SELECT COALESCE(SUM(committed=0 AND removed=0),0),COALESCE(MAX(committed),0) FROM onboard_files WHERE camera=?",cam.ID).Scan(&h.Backlog,&h.LastCommit);err==nil {
 			out.Archive=&h
