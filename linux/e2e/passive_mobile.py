@@ -4,6 +4,8 @@ Requires built sentinel, sentinel-mobile-agent and ffmpeg (with libx264).
 The source writer creates real encoded fMP4 and the existing .complete marker.
 Optional --archive uses one all-role server and its local archive, requires
 MediaMTX and iproute2, and simulates NetworkManager only inside the agent.
+Optional --interrupt additionally stages a multipart recording and restarts
+both processes, forcibly killing the sender.
 No production paths or camera connections.
 """
 import argparse
@@ -94,15 +96,19 @@ def agent(*args):
                  PATH=str(root / "agent-tools") + os.pathsep + os.environ["PATH"] if archive_mode else os.environ["PATH"])
 
 
-def footage(at):
+def footage(at, large=False):
     name = at.strftime("%Y-%m-%d_%H-%M-%S-%f_Z.mp4")
     canonical = at.strftime("%Y%m%d-%H%M%S-%f") + "000Z.mp4"
     p = root / "source" / name
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
-                    "-i", "testsrc2=size=160x90:rate=10", "-t", "4", "-an",
-                    "-c:v", "libx264", "-g", "10", "-bf", "0", "-sc_threshold", "0",
+                    "-i", "testsrc2=size=1280x720:rate=30" if large else "testsrc2=size=160x90:rate=10",
+                    "-t", "12" if large else "4", "-an",
+                    "-c:v", "libx264", "-g", "30" if large else "10", "-bf", "0", "-sc_threshold", "0",
+                    *(["-preset", "ultrafast", "-crf", "10"] if large else []),
                     "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
                     "-f", "mp4", str(p)], check=True, timeout=30)
+    if large:
+        assert p.stat().st_size > 3 * (1 << 20), "multipart fixture too small"
     return p, canonical, hashlib.sha256(p.read_bytes()).hexdigest()
 
 
@@ -231,10 +237,10 @@ def run():
     assert len(list((root / "source").iterdir())) == 4, "source tree modified"
     print("Offline replay, restart, deduplication and source preservation passed", flush=True)
     if archive_mode:
-        verify_archive(camera, [first, second], window, device, connected)
+        verify_archive(camera, [first, second], window, device, connected, ms, auth, base)
 
 
-def verify_archive(camera, recordings, window, device, connected):
+def verify_archive(camera, recordings, window, device, connected, ms, auth, base):
     network = "84c49eb4-7813-4b43-a908-e5643d83ba29"
     policy = {"automaticArchive": True, "archiveRecorderId": "local",
               "approvedNetworks": [network], "retention": "keep"}
@@ -271,6 +277,9 @@ def verify_archive(camera, recordings, window, device, connected):
     assert not list(archive.glob(".*.part")), "staging file remains"
     print("Actual mTLS archive, local publication, matching hashes and keep policy passed", flush=True)
 
+    if interrupt_mode:
+        device, third = verify_interruption(camera, archive, device, ms, auth, base, connected)
+        recordings.append(third)
     stop(device)
     wait(lambda: not connected(), "agent disconnected")
     verify_playback(camera, recordings, window)
@@ -290,10 +299,99 @@ def verify_archive(camera, recordings, window, device, connected):
     print("Offline archive playback and retained two-location inventory passed", flush=True)
 
 
+def verify_interruption(camera, archive, device, ms, auth, base, connected):
+    """Crash the sender with a real staged chunk, then restart both processes."""
+    global token
+    chunk = 1 << 20  # link.MobileChunk
+    tools = root / "agent-tools"
+    limit = tools / "stage-limit"
+    # The test-only nmcli command denies new uploads once the receiver has
+    # staged the specified number of bytes. This avoids timing a fast loopback
+    # transfer by sleep or racing the archive worker. No application hooks.
+    nm = tools / "nmcli"
+    nm.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+tools = Path(__file__).resolve().parent
+limit = int((tools / "stage-limit").read_text())
+parts = list((tools.parent / "ms" / "recordings").glob("*/.*.part"))
+blocked = any(p.stat().st_size >= limit for p in parts if p.exists())
+print("ethernet\\n84c49eb4-7813-4b43-a908-e5643d83ba29")
+print("yes" if blocked else "no")
+""")
+    nm.chmod(0o700)
+    limit.write_text(str(chunk))
+    third = footage(base + dt.timedelta(seconds=40), large=True)
+    source, name, digest = third
+    marker(source)
+    wait(lambda: count(camera) == 3, "multipart registration")
+
+    def staged(n):
+        files = list(archive.glob(".*.part"))
+        if len(files) != 1:
+            return False
+        p = files[0]
+        if p.stat().st_size != n:
+            return False
+        assert not (archive / name).exists(), "partial recording published"
+        return p
+
+    part = wait(lambda: staged(chunk), "first staged chunk", timeout=120)
+    time.sleep(2)
+    assert part.stat().st_size == chunk
+    with source.open("rb") as f:
+        assert part.read_bytes() == f.read(chunk)
+    with sqlite3.connect(root / "ms" / "sentinel.db") as db:
+        assert db.execute("SELECT committed_at FROM mobile_segments WHERE camera_id=? AND name=?",
+                          (camera, name)).fetchone() == (None,)
+    with sqlite3.connect(root / "agent" / "recorder.db") as db:
+        assert db.execute("SELECT committed FROM onboard_files WHERE camera=? AND name=?",
+                          (camera, name)).fetchone() == (0,)
+    inode = part.stat().st_ino
+    device.kill()
+    device.wait(timeout=15)
+    stop(ms)
+    assert part.stat().st_size == chunk and part.stat().st_ino == inode
+    print("Agent SIGKILL and server restart: uncommitted first chunk retained", flush=True)
+
+    limit.write_text(str(2 * chunk))
+    ms = management()
+    token = api("v2/auth/token", dict(auth, grantType="password"))["accessToken"]
+    device = agent()
+    wait(connected, "multipart agent reconnect")
+    wait(lambda: staged(2 * chunk), "second staged chunk after restart", timeout=120)
+    assert part.stat().st_ino == inode, "stage replaced instead of resumed"
+    with source.open("rb") as f:
+        assert part.read_bytes() == f.read(2 * chunk)
+    time.sleep(2)
+    assert part.stat().st_size == 2 * chunk
+    print("Existing staging file resumed to 2 MiB; prefix bytes identical", flush=True)
+
+    limit.write_text(str(source.stat().st_size + 1))
+
+    def acknowledged():
+        with sqlite3.connect(root / "agent" / "recorder.db") as db:
+            return db.execute("SELECT committed>0 FROM onboard_files WHERE camera=? AND name=?",
+                              (camera, name)).fetchone() == (1,)
+
+    wait(acknowledged, "multipart durable commit", timeout=180)
+    assert not part.exists(), "completed stage not cleaned"
+    assert hashlib.sha256((archive / name).read_bytes()).hexdigest() == digest
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
+    assert source.with_name(source.name + ".complete").is_file()
+    with sqlite3.connect(root / "ms" / "sentinel.db") as db:
+        assert db.execute("SELECT count(*) FROM mobile_segments WHERE camera_id=? AND name=? AND archive_recorder_id='local' AND committed_at IS NOT NULL",
+                          (camera, name)).fetchone() == (1,)
+    print("Interrupted multipart transfer committed exactly one verified archive", flush=True)
+    return device, third
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", action="store_true", help="also test local archive and metered policy")
-    archive_mode = parser.parse_args().archive
+    parser.add_argument("--interrupt", action="store_true", help="also crash/restart during multipart archive")
+    args = parser.parse_args()
+    interrupt_mode = args.interrupt
+    archive_mode = args.archive or interrupt_mode
     required = ("sentinel", "sentinel-mobile-agent", "ffmpeg") + (("mediamtx", "ip") if archive_mode else ())
     for command in required:
         if not shutil.which(command):
