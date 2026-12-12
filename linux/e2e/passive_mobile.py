@@ -1,0 +1,237 @@
+"""Disposable real-process passive mobile agent smoke test.
+
+Requires built sentinel, sentinel-mobile-agent and ffmpeg (with libx264).
+No MediaMTX process, external camera, production paths or network transfers.
+The source writer creates real encoded fMP4 and the existing .complete marker.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlsplit
+from urllib.request import Request, urlopen
+
+HOST = "http://127.0.0.1:39090"
+CONTROL = "https://127.0.0.1:39091"
+VIDEO = "http://127.0.0.1:39092"
+processes = []
+token = ""
+
+
+def start(name, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SENTINEL_")}
+    # Do not inherit a proxy for the isolated local connection.
+    env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1,localhost"
+    with (root / (name + ".log")).open("ab") as log:
+        p = subprocess.Popen(args, env=env, stdout=log, stderr=log)
+    processes.append(p)
+    return p
+
+
+def stop(p):
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+def wait(check, label, timeout=90):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        try:
+            value = check()
+            if value:
+                return value
+        except (URLError, sqlite3.OperationalError):
+            pass
+        time.sleep(0.25)
+    raise RuntimeError("timeout: " + label)
+
+
+def api(path, body=None):
+    req = Request(HOST + "/api/" + path,
+                  None if body is None else json.dumps(body).encode(),
+                  {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+    with urlopen(req, timeout=10) as response:
+        return json.loads(response.read() or "{}")
+
+
+def management():
+    p = start("server", "sentinel", "-role", "management", "-data", str(root / "ms"),
+              "-listen", "127.0.0.1:39090", "-control-listen", "127.0.0.1:39091",
+              "-control-hosts", "127.0.0.1", "-webrtc-port", "0")
+    def ready():
+        if p.poll() is not None:
+            raise RuntimeError("management process exited")
+        return api("v1/status")
+    wait(ready, "management startup")
+    return p
+
+
+def agent(*args):
+    return start("agent", "sentinel-mobile-agent", "-data", str(root / "agent"),
+                 "-source", str(root / "source"), "-listen", "127.0.0.1:39092",
+                 "-management", CONTROL, "-video-url", VIDEO, *args)
+
+
+def footage(at):
+    name = at.strftime("%Y-%m-%d_%H-%M-%S-%f_Z.mp4")
+    canonical = at.strftime("%Y%m%d-%H%M%S-%f") + "000Z.mp4"
+    p = root / "source" / name
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+                    "-i", "testsrc2=size=160x90:rate=10", "-t", "4", "-an",
+                    "-c:v", "libx264", "-g", "10", "-bf", "0", "-sc_threshold", "0",
+                    "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+                    "-f", "mp4", str(p)], check=True, timeout=30)
+    return p, canonical, hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def marker(p):
+    p.with_name(p.name + ".complete").touch()
+
+
+def count(camera):
+    with sqlite3.connect(root / "ms" / "sentinel.db") as db:
+        return db.execute("SELECT count(*) FROM mobile_segments WHERE camera_id=?",
+                          (camera,)).fetchone()[0]
+
+
+def fetch(url):
+    u = urljoin(HOST + "/", url)
+    assert urlsplit(u).netloc == urlsplit(HOST).netloc, "unexpected media origin"
+    with urlopen(u, timeout=20) as response:
+        return response.read()
+
+
+def verify_playback(camera, recordings, window):
+    t = api(f"v2/cameras/{camera}/video-token", {"rights": ["playback"]})
+    prefix = t["gatewayUrl"]
+    for p, name, digest in recordings:
+        raw = fetch(prefix + f"/recordings/{camera}/{name}")
+        assert hashlib.sha256(raw).hexdigest() == digest, "wrong original bytes"
+        assert hashlib.sha256(p.read_bytes()).hexdigest() == digest, "source changed"
+    playlist = fetch(prefix + f"/api/v1/cameras/{camera}/playback.m3u8?" + window).decode()
+    assert "#EXTM3U" in playlist and "#EXT-X-ENDLIST" in playlist
+    # Decode actual native init + pieces for every run, not just HTTP status.
+    run = bytearray()
+    decoded = 0
+
+    def decode(data):
+        output = root / "native-playback.mp4"
+        output.write_bytes(data)
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i",
+                        str(output), "-f", "null", "-"], check=True, timeout=30)
+
+    for line in playlist.splitlines():
+        if line.startswith("#EXT-X-MAP:"):
+            if run:
+                decode(run)
+                decoded += 1
+            run = bytearray(fetch(re.search(r'URI="([^"]+)"', line).group(1)))
+        elif line and not line.startswith("#"):
+            run.extend(fetch(line))
+    if run:
+        decode(run)
+        decoded += 1
+    assert decoded >= len(recordings), "missing playback runs"
+    try:
+        fetch("/v/invalid" + f"/recordings/{camera}/{recordings[0][1]}")
+    except HTTPError as e:
+        assert e.code in (401, 403, 404), e.code
+    else:
+        raise AssertionError("invalid video token accepted")
+    print("Native gateway playback decoded; originals identical; invalid token rejected", flush=True)
+
+
+def run():
+    global token
+    for port in (39090, 39091, 39092):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", port))
+    for name in ("source", "agent"):
+        (root / name).mkdir(mode=0o700)
+    ms = management()
+    auth = {"name": "testowner", "password": secrets.token_urlsafe(24)}
+    api("v1/setup", auth)
+    token = api("v2/auth/token", dict(auth, grantType="password"))["accessToken"]
+    enrollment = api("v2/recording-servers/enrollment-tokens", {"name": "passive"})
+    tokenfile = root / "enroll-token"
+    with os.fdopen(os.open(tokenfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(enrollment["token"])
+    device = agent("-enroll-file", str(tokenfile))
+
+    def connected():
+        return [s for s in api("v2/recording-servers")["items"]
+                if s["online"] and s["capabilities"].get("onboard")]
+
+    rs = wait(connected, "passive enrollment")[0]
+    tokenfile.unlink()
+    camera = api("v2/cameras", {"name": "External synthetic", "mobile": {},
+                                "rtspUrl": "rtsp://127.0.0.1:39093/unused",
+                                "recorderId": rs["id"]})["id"]
+    base = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)
+    first = footage(base)
+    time.sleep(3)
+    assert count(camera) == 0, "unmarked file registered"
+    marker(first[0])
+    wait(lambda: count(camera) == 1, "completed marker registered")
+    print("Actual mTLS enrollment and marker registration passed", flush=True)
+
+    window = f"from={int((base.timestamp()-5)*1000)}&to={int((base.timestamp()+60)*1000)}"
+    verify_playback(camera, [first], window)
+
+    stop(ms)
+    second = footage(base + dt.timedelta(seconds=20))
+    marker(second[0])
+    # Wait for the real agent's offline durable registration before restart.
+    def queued():
+        with sqlite3.connect(root / "agent" / "recorder.db") as db:
+            return db.execute("SELECT count(*) FROM outbox WHERE id LIKE 'mobile:%'").fetchone()[0]
+    wait(queued, "offline durable outbox")
+    stop(device)
+    device = agent()
+    ms = management()
+    token = api("v2/auth/token", dict(auth, grantType="password"))["accessToken"]
+    wait(connected, "agent restart and reconnect")
+    wait(lambda: count(camera) == 2, "offline replay")
+    verify_playback(camera, [first, second], window)
+    time.sleep(2)
+    assert count(camera) == 2, "duplicate inventory"
+    for p, _, digest in (first, second):
+        assert hashlib.sha256(p.read_bytes()).hexdigest() == digest
+        assert p.with_name(p.name + ".complete").is_file()
+    assert len(list((root / "source").iterdir())) == 4, "source tree modified"
+    print("Offline replay, restart, deduplication and source preservation passed", flush=True)
+
+
+if __name__ == "__main__":
+    for command in ("sentinel", "sentinel-mobile-agent", "ffmpeg"):
+        if not shutil.which(command):
+            sys.exit("Missing executable: " + command)
+    root = Path(tempfile.mkdtemp(prefix="sentinel-passive-e2e-"))
+    ok = False
+    try:
+        run()
+        ok = True
+        print("PASS: passive process-level smoke test", flush=True)
+    finally:
+        for p in reversed(processes):
+            stop(p)
+        if ok:
+            shutil.rmtree(root)
+        else:
+            print("Failure diagnostics retained in " + str(root), file=sys.stderr)
