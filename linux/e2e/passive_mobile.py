@@ -192,8 +192,11 @@ paths:
     def listening():
         if mtx.poll() is not None:
             raise RuntimeError("external MediaMTX exited")
-        with socket.create_connection(("127.0.0.1", 39110), timeout=1):
-            return True
+        try:
+            with socket.create_connection(("127.0.0.1", 39110), timeout=1):
+                return True
+        except OSError:
+            return False
 
     wait(listening, "external MediaMTX listener")
     publisher = start("external-publisher", "ffmpeg", "-nostdin", "-v", "error", "-re",
