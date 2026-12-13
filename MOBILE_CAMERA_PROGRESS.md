@@ -259,3 +259,16 @@ Hardware owner reported delayed live and intermittent slow playback. Pi source m
 ## Playback controller correction candidate
 
 Owner reports WebRTC works after 2c41da5 but recorded playback still shows black while its playhead advances. Both web controllers advanced the synthetic clock without a ready decoder. Operator also replaced active mobile playlists on status/inventory events. Candidate holds playback time while buffering, follows actual media, avoids seeking while the decoder is seeking, starts operator HLS at the selected media time, shows buffering and does not reload known playable footage on inventory/status events. Mobile planning uses one-second minimum keyframe-aligned pieces rather than four seconds; ordinary plans retain four seconds. Added decoder clock regression; compilation, full tests and actual startup/seek latency not verified. Only management/dashboard rebuild required. No Pi or recording configuration changes.
+
+
+## Passive playback startup fix — hardware verification (2026-12-13)
+
+Implementation 3a6efad persists the native completed-index sidecar and authenticated block hashes in the private agent SQLite database at registration. Playback restores metadata and verifies requested blocks rather than scanning the full file on each cold cache miss. Existing registrations are backfilled during reconciliation; legacy misses can still prepare metadata on demand. The cache mutex no longer spans media or database I/O. Source recordings, existing uploader, MediaMTX, transport and server API are unchanged.
+
+Verified on the owner's Linux build host and ARM64 Pi:
+- `go test -v -race -count=1 -run 'TestPassive|TestSidecar' ./internal/recorder ./internal/playback` passed; `go vet ./cmd/sentinel-mobile-agent` passed; ARM64 build, target checksum, dynamic dependency resolution and execution passed.
+- Agent replacement connected with its existing identity and configuration. The old binary was retained. The new agent is running detached, not yet installed as a persistent service.
+- Before the fix, two initial requests timed out at approximately 10 s; successful init requests took 3649 and 5626 ms. After the fix, 12 distinct indexed onboard-only recordings (no committed archive copies in the agent ledger) produced 24/24 HTTP 200 responses using cache-bypassing browser fetches. Init mean 97.2 ms (30–300 ms); fragment mean 424.3 ms (180–807 ms). This is approximately 47.7x lower mean init latency than the two successful pre-fix measurements; recording samples differ, so this is not a matched-file controlled comparison. No timeout in this benchmark.
+- An initial 59 s playback sample advanced 49.2 s despite sampled readyState 4. A subsequent 60 s instrumented run at 1x with the page visible advanced 60.0004 s with no observed pause, waiting, stalled, seeking, rate-change or long-task events. The first sample's intermittent interruption was not reproduced or assigned a cause.
+
+Remaining: one legacy registration remained without an index while new recordings were prepared; investigate independently. Persistent service installation, full regression/CI and remaining acceptance gates are not established by these focused tests. This hardware result is not a blanket production acceptance or proof that every future network condition will be stall-free.
