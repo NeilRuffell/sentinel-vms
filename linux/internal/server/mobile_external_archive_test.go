@@ -19,16 +19,17 @@ func TestExternalMobileArchive(t *testing.T){
 	s:=newCompanionServer(t)
 	dev:=addRecorder(t,s,"device","Test onboard")
 	dev.Media.Onboard=true
-	addRecorder(t,s,store.LocalRecorderID,"Local archive")
 	admin:=v2Token(t,s,"owner","Admin")
 	h:=s.Handler()
 	code,resp:=v2Call(t,h,"POST","/api/v2/cameras",admin,`{"name":"Road","recorderId":"device","rtspUrl":"rtsp://127.0.0.1:18554/test","mobile":{"retention":"keep"}}`)
 	if code!=201{t.Fatal(code,resp)}
 	camera:=resp["id"].(string)
 	root:=t.TempDir()
-	sub:=filepath.Join(root,"2026","12","12")
+	captured:=time.Now().UTC().Add(-time.Hour).Truncate(time.Second).Add(703177*time.Microsecond)
+	day:=captured.Format("2006/01/02")
+	sub:=filepath.Join(root,day)
 	if err:=os.MkdirAll(sub,0700);err!=nil{t.Fatal(err)}
-	source:="2026-12-12_01-54-10-703177_Z.mp4"
+	source:=captured.Format("2006-01-02_15-04-05")+"-703177_Z.mp4"
 	path:=filepath.Join(sub,source)
 	data:=playback.SynthSegment(400,1)
 	if err:=os.WriteFile(path,data,0600);err!=nil{t.Fatal(err)}
@@ -40,7 +41,7 @@ func TestExternalMobileArchive(t *testing.T){
 	a:=&externalMobileArchive{camera:camera,path:root,root:aRoot,slots:make(chan struct{},2)}
 	s.externalArchive=a
 	ctx:=context.Background()
-	rel:=filepath.Join("2026","12","12",source)
+	rel:=filepath.Join(day,source)
 	id,changed,err:=s.indexExternalArchive(ctx,a,rel)
 	if err!=nil || id=="" || !changed{t.Fatal(id,changed,err)}
 	if got,changed,err:=s.indexExternalArchive(ctx,a,rel);err!=nil || got!=id || changed{t.Fatal("not idempotent",got,changed,err)}
@@ -70,6 +71,12 @@ func TestExternalMobileArchive(t *testing.T){
 	if err!=nil || len(tl.Spans)==0 || tl.Spans[0].Location!="both"{t.Fatal(tl,err)}
 	if err=s.verifyExternalArchive(ctx,camera,name);err!=nil{t.Fatal(err)}
 	if got,err:=os.ReadFile(path);err!=nil || !bytes.Equal(got,data){t.Fatal("source altered",err)}
+	// A changed block with unchanged size and mtime must fail closed.
+	changedBytes:=bytes.Clone(data)
+	changedBytes[len(changedBytes)-1]^=1
+	if err=os.WriteFile(path,changedBytes,0600);err!=nil{t.Fatal(err)}
+	if err=os.Chtimes(path,old,old);err!=nil{t.Fatal(err)}
+	if err=s.verifyExternalArchive(ctx,camera,name);err==nil{t.Fatal("changed archive accepted")}
 	// Mount omitted: only the actual onboard source can be selected.
 	s.externalArchive=nil
 	if rid,_:=s.mobileSourceExternal(cam,false,store.LocalRecorderID,root,true);rid!=""{t.Fatal("unmounted archive advertised")}

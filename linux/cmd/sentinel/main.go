@@ -178,6 +178,12 @@ func run(listen, dataDir, role string, lo linkOptions) error {
 		defer st.Close()
 		srv = server.New(st, web.FS(), Version)
 		srv.Ctx = ctx
+		if root, camera := os.Getenv("SENTINEL_EXTERNAL_ARCHIVE_ROOT"), os.Getenv("SENTINEL_EXTERNAL_ARCHIVE_CAMERA"); root != "" || camera != "" {
+			if role != roleAll { return errors.New("external archive requires all role") }
+			closeArchive, err := srv.StartExternalMobileArchive(ctx, camera, root)
+			if err != nil { return fmt.Errorf("external mobile archive: %w", err) }
+			defer closeArchive()
+		}
 		srv.RecentLog = func() string { return recentLog.Tail(feedbackLogLines) }
 		srv.Logs = recentLog.Tail
 		srv.UpdateURL = os.Getenv("SENTINEL_UPDATE_URL") // "" = sentvms.com
@@ -259,12 +265,6 @@ func run(listen, dataDir, role string, lo linkOptions) error {
 		}
 	}
 	if srv != nil {
-		if root, camera := os.Getenv("SENTINEL_EXTERNAL_ARCHIVE_ROOT"), os.Getenv("SENTINEL_EXTERNAL_ARCHIVE_CAMERA"); root != "" || camera != "" {
-			if role != roleAll { return errors.New("external archive requires all role") }
-			closeArchive, err := srv.StartExternalMobileArchive(ctx, camera, root)
-			if err != nil { return fmt.Errorf("external mobile archive: %w", err) }
-			defer closeArchive()
-		}
 		if hkBridge != nil {
 			go func() { _ = hkBridge.Run(ctx) }()
 		}

@@ -122,6 +122,7 @@ func (s *Server) scanExternalArchive(ctx context.Context,a *externalMobileArchiv
 		if id=="" {skipped++;return nil}
 		seen[id]=true
 		if changed {prepared++} else {unchanged++}
+		if walked%100==0 {slog.Info("external archive indexing progress","scanned",walked,"prepared",prepared,"unchanged",unchanged,"rejected",rejected)}
 		return nil
 	})
 	if err==nil {
@@ -229,9 +230,13 @@ func (s *Server) verifyExternalArchive(ctx context.Context,camera,name string) e
 	m,err:=s.openExternalArchive(ctx,camera,name)
 	if err!=nil{return err}
 	defer m.f.Close()
+	return s.externalArchive.verifyOpened(m)
+}
+
+func (a *externalMobileArchive) verifyOpened(m *openedExternalArchive) error {
 	h:=sha256.New()
-	if _,err=io.Copy(h,io.NewSectionReader(m.reader,0,m.st.Size()));err!=nil{return err}
-	if hex.EncodeToString(h.Sum(nil))!=m.digest || !s.externalArchive.unchanged(m.f,m.rel,m.st){return errors.New("archive digest changed")}
+	if _,err:=io.Copy(h,io.NewSectionReader(m.reader,0,m.st.Size()));err!=nil{return err}
+	if hex.EncodeToString(h.Sum(nil))!=m.digest || !a.unchanged(m.f,m.rel,m.st){return errors.New("archive digest changed")}
 	return nil
 }
 
@@ -246,8 +251,9 @@ func (s *Server) serveExternalArchive(w http.ResponseWriter,r *http.Request,came
 	if err!=nil{return false}
 	defer m.f.Close()
 	if strings.HasPrefix(r.URL.Path,"/recordings/"){
-		// Range reads also authenticate each block; no whole-file startup scan.
-		if !a.unchanged(m.f,m.rel,m.st){return false}
+		// Raw downloads verify the complete identity before sending headers.
+		// Normal HLS init and piece requests never perform this full scan.
+		if a.verifyOpened(m)!=nil{return false}
 		w.Header().Set("Content-Type","video/mp4")
 		w.Header().Set("Cache-Control","no-store")
 		http.ServeContent(w,r,name,m.st.ModTime(),io.NewSectionReader(m.reader,0,m.st.Size()))
