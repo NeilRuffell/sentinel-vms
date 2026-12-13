@@ -119,6 +119,10 @@ The existing Linux build script's October FFmpeg release returns 404 from the ca
 
 Initial release build stopped on a curl TLS unexpected EOF during ARM64 downloads. Retried with bash -x and the same cache; owner supplied complete successful trace. Cached model, MediaMTX, cloudflared, FFmpeg and ONNX Runtime digests matched the pinned values for both architectures; the remaining ARM64 FFmpeg and ONNX Runtime downloads succeeded. Dashboard built; both release tarballs (232M amd64, 226M arm64) and separate passive agent tarballs (6.8M amd64, 6.2M arm64) created, with manifests and Docker context for both architectures. Agent manifest verification after extraction and actual packaged binary execution are still pending. Docker build/container startup, TrueNAS compatibility and real ARM64 execution remain outstanding. Earlier TLS error resolved on retry; exact network cause unknown. No runtime code or production changes.
 
+## Owner packaged binary verification (67d3b77)
+
+Owner reported both staged agent SHA256SUMS checks passed, file confirmed x86-64 and aarch64 ELF dynamically linked binaries, and packaged AMD64 server and agent printed version 0.0.0-67d3b77. ARM64 execution remains untested. Docker absent on laptop; owner requests container validation on TrueNAS instead. Preserve production container and data; isolated candidate first. No production changes performed.
+
 ## Implementation and test installation (synthetic fixture only)
 
 Build the web assets and Linux binary with the pinned repository toolchain on an isolated build host or CI. The existing `linux/e2e/mobile.py` uses synthetic MediaMTX sources, disposable directories, loopback listeners, and the explicit managed-fixture opt-in. It is not a hardware installation procedure. Do not run a second recorder against the Pi stream, change existing MediaMTX or uploader configuration, enable deletion, or install the original managed mode on the Pi. The external-agent installation procedure is blocked until the implementation and independent tests pass.
