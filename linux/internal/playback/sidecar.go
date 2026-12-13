@@ -191,6 +191,37 @@ func readSidecar(path string, f io.ReaderAt, size int64) (*Index, int64, error) 
 	if err != nil {
 		return nil, 0, err
 	}
+	return restoreSidecar(d, f, size)
+}
+
+// EncodeCompleteIndex stores the native sidecar format outside the source tree.
+func EncodeCompleteIndex(ix *Index, f io.ReaderAt, size int64) ([]byte, error) {
+	if !ix.Complete(size) || len(ix.Fragments) > sidecarMaxFrag {
+		return nil, errSidecar
+	}
+	h := sidecarHead(size)
+	sum, err := headHash(f, h)
+	if err != nil {
+		return nil, err
+	}
+	return encodeSidecar(ix, size, time.Time{}, h, sum), nil
+}
+
+// DecodeCompleteIndex restores a finished index by reading only the init
+// section. For untrusted media, supply an integrity-checking ReaderAt.
+func DecodeCompleteIndex(b []byte, f io.ReaderAt, size int64) (*Index, error) {
+	d, err := decodeSidecar(b)
+	if err != nil || d.size != size || d.parsed != size {
+		return nil, errSidecar
+	}
+	ix, _, err := restoreSidecar(d, f, size)
+	if err != nil || !ix.Complete(size) || !ValidInventoryIndex(ix.Fragments, size, ix.Duration()) {
+		return nil, errSidecar
+	}
+	return ix, nil
+}
+
+func restoreSidecar(d *sidecarData, f io.ReaderAt, size int64) (*Index, int64, error) {
 	if d.size > size {
 		return nil, 0, errSidecar // truncated or replaced
 	}

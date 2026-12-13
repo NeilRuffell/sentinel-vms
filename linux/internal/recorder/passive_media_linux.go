@@ -53,7 +53,7 @@ func (a *PassiveAgent) openPassiveMedia(ctx context.Context,camera,name string, 
 	if err!=nil || st.Size()!=m.size || f.CanonicalName!=name { return nil,errors.New("external recording changed") }
 	m.reader=f.File
 	if pieces {
-		entry,err:=a.playbackCache.get(ctx,f.File,m.id,m.digest,m.size)
+		entry,err:=a.playbackCache.get(ctx,a.rec.store.DB,f.File,m.id,m.digest,m.size)
 		if err!=nil {return nil,err}
 		m.index=entry.index
 		m.reader=&passiveBlockReader{ctx:ctx,source:f.File,size:m.size,hashes:entry.hashes,block:-1}

@@ -84,6 +84,8 @@ func TestPassiveAgentInventoryPlaybackAndKeep(t *testing.T) {
 	if _,err=a.ApplyConfig(ctx,snap);err!=nil {a.Close();t.Fatal(err)}
 	a.ReconcileMobile(ctx)
 	if n:=a.rec.Pending();n!=1 {a.Close();t.Fatalf("offline outbox %d",n)}
+	var prepared int
+	if err:=a.rec.store.DB.QueryRow("SELECT COUNT(*) FROM passive_playback_index").Scan(&prepared);err!=nil || prepared!=1 {a.Close();t.Fatalf("registration did not persist index: %d %v",prepared,err)}
 	if err:=a.Close();err!=nil {t.Fatal(err)}
 	a,err=OpenPassiveAgent(data,source,"","passive-test","test")
 	if err!=nil {t.Fatal(err)}
@@ -150,6 +152,7 @@ func TestPassiveAgentInventoryPlaybackAndKeep(t *testing.T) {
 	if err:=os.WriteFile(path,changed,0600);err!=nil {t.Fatal(err)}
 	if err:=os.Chtimes(path,info.ModTime(),info.ModTime());err!=nil {t.Fatal(err)}
 	if w:=get(prefix+raw);w.Code==200 {t.Fatal("mutated bytes served")}
+	if w:=get(prefix+"/api/v1/cameras/"+passiveTestCamera+"/pieces/"+passiveTestCanonical+"?first=399&last=399&key=0");w.Code==200 {t.Fatal("mutated fragment served")}
 	snap.Cameras[0].ID=passiveTestOther
 	if _,err=a.ApplyConfig(ctx,snap);err==nil {t.Fatal("durable camera binding changed")}
 	if w:=get(prefix+raw);w.Code==200 {t.Fatal("invalid assignment retained media access")}

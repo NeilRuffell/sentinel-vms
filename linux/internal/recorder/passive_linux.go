@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS passive_binding (
 CREATE TABLE IF NOT EXISTS passive_files (
  id TEXT PRIMARY KEY, source_name TEXT NOT NULL, mtime_ns INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS passive_playback_index (
+ id TEXT PRIMARY KEY, digest TEXT NOT NULL, size INTEGER NOT NULL,
+ hashes BLOB NOT NULL, idx BLOB NOT NULL
+);
 `
 
 type PassiveAgent struct {
@@ -226,32 +230,37 @@ func (a *PassiveAgent) register(ctx context.Context,camera string,dir *os.File,n
 	db:=a.rec.store.DB
 	var oldID,oldDigest,oldSource string
 	var oldSize,oldMtime int64
-	err=db.QueryRowContext(ctx,"SELECT f.id,f.digest,f.size,p.source_name,p.mtime_ns FROM onboard_files f JOIN passive_files p ON p.id=f.id WHERE f.camera=? AND f.name=? AND f.removed=0",camera,f.CanonicalName).Scan(&oldID,&oldDigest,&oldSize,&oldSource,&oldMtime)
+	var prepared bool
+	err=db.QueryRowContext(ctx,"SELECT f.id,f.digest,f.size,p.source_name,p.mtime_ns,EXISTS(SELECT 1 FROM passive_playback_index i WHERE i.id=f.id AND i.digest=f.digest AND i.size=f.size) FROM onboard_files f JOIN passive_files p ON p.id=f.id WHERE f.camera=? AND f.name=? AND f.removed=0",camera,f.CanonicalName).Scan(&oldID,&oldDigest,&oldSize,&oldSource,&oldMtime,&prepared)
 	if err!=nil && !errors.Is(err,sql.ErrNoRows) { return "",err }
 	if err==nil {
 		if oldSource!=name || oldSize!=st.Size() { return "",errors.New("external identity conflict") }
-		if oldMtime==st.ModTime().UnixNano() {
+		if oldMtime==st.ModTime().UnixNano() && prepared {
 			return oldID,f.Recheck(dir)
 		}
 	}
-	ix,err:=playback.ReadIndex(f.File,st.Size())
-	if err!=nil || !ix.Complete(st.Size()) || ix.Duration()<=0 || ix.Duration()>24*time.Hour ||
-		!playback.ValidInventoryIndex(ix.Fragments,st.Size(),ix.Duration()) {
+	entry,err:=buildPassiveIndex(ctx,f.File,st.Size())
+	if err!=nil { return "",err }
+	ix,digest:=entry.index,entry.digest
+	if ix.Duration()<=0 || ix.Duration()>24*time.Hour {
 		return "",errors.New("invalid completed external fMP4")
 	}
-	digest,err:=passiveDigest(ctx,f.File,st.Size())
-	if err!=nil { return "",err }
 	if err:=f.Recheck(dir);err!=nil { return "",err }
 	m:=link.MobileSegment{Name:f.CanonicalName,StartNS:f.Start.UnixNano(),DurationNS:int64(ix.Duration()),Size:st.Size(),Digest:digest,Fragments:ix.Fragments}
 	m.ID=m.Identity(camera)
+	entry.id=m.ID
 	r:=a.rec
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
 	if _,ok:=r.cams[camera];!ok { return "",errors.New("passive assignment changed") }
 	if oldID!="" {
 		if oldID!=m.ID || oldDigest!=digest { return "",errors.New("external recording changed") }
-		_,err:=db.ExecContext(ctx,"UPDATE passive_files SET mtime_ns=? WHERE id=?",st.ModTime().UnixNano(),oldID)
-		return oldID,err
+		tx,err:=db.BeginTx(ctx,nil)
+		if err!=nil { return "",err }
+		defer tx.Rollback()
+		if err=entry.save(ctx,tx);err!=nil { return "",err }
+		if _,err=tx.ExecContext(ctx,"UPDATE passive_files SET mtime_ns=? WHERE id=?",st.ModTime().UnixNano(),oldID);err!=nil { return "",err }
+		return oldID,tx.Commit()
 	}
 	msg:=link.Event{ID:"mobile:"+m.ID,Type:link.EventMobileSegment,ServerID:r.ServerID,CameraID:camera,Time:time.Now().UnixMilli(),Mobile:&m}
 	body,err:=json.Marshal(msg)
@@ -261,6 +270,7 @@ func (a *PassiveAgent) register(ctx context.Context,camera string,dir *os.File,n
 	defer tx.Rollback()
 	if _,err=tx.ExecContext(ctx,"INSERT INTO onboard_files(id,camera,name,size,digest) VALUES(?,?,?,?,?)",m.ID,camera,m.Name,m.Size,m.Digest);err!=nil { return "",err }
 	if _,err=tx.ExecContext(ctx,"INSERT INTO passive_files(id,source_name,mtime_ns) VALUES(?,?,?)",m.ID,name,st.ModTime().UnixNano());err!=nil { return "",err }
+	if err=entry.save(ctx,tx);err!=nil { return "",err }
 	if _,err=tx.ExecContext(ctx,"INSERT INTO outbox(id,created_at,body) VALUES(?,?,?)",msg.ID,time.Now().Unix(),string(body));err!=nil { return "",err }
 	return m.ID,tx.Commit()
 }
