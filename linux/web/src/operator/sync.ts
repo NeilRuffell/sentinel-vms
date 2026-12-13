@@ -91,13 +91,21 @@ export class SyncClock {
   private anchor = 0;
   private running = false;
   private speed = 1;
+  private decoderDriven = false;
 
   constructor(private readonly now: () => number = () => performance.now()) {}
 
   /** Wall time shown now, or null before the first seek. */
   get position(): number | null {
     if (this.pos === null) return null;
-    return this.running ? this.pos + (this.now() - this.anchor) * this.speed : this.pos;
+    return this.running && !this.decoderDriven ? this.pos + (this.now() - this.anchor) * this.speed : this.pos;
+  }
+
+  /** Real playback advances from decoded media, not a synthetic timer. */
+  setDecoderDriven(enabled: boolean) {
+    this.pos = this.position;
+    this.anchor = this.now();
+    this.decoderDriven = enabled;
   }
 
   get playing(): boolean {

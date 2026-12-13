@@ -76,7 +76,7 @@ func (s *Server) mobilePlan(ctx context.Context, cam *store.Camera, from, to tim
 	if err := rows.Err(); err != nil {
 		return plan, tl, err
 	}
-	plan = playback.BuildPlan(files, from, to)
+	plan = playback.BuildMobilePlan(files, from, to)
 	for i, sp := range plan.Spans {
 		f := plan.Runs[i].File
 		tl.Spans = append(tl.Spans, footageSpan{RecorderID: cam.RecorderID, Span: link.Span{Start: ms(sp.Start), End: ms(sp.End), Media: sp.Media.Seconds(), Quality: f.Quality(), Location: states[f.Quality()+f.Name]}})

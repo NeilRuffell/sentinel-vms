@@ -151,6 +151,11 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
     onRequestDone();
   }, [request, onRequestDone, clock]);
 
+  useEffect(() => {
+    clock.setDecoderDriven(true);
+    return () => { clock.pause(); clock.setDecoderDriven(false); };
+  }, [clock]);
+
   const pauseAll = useCallback(() => {
     for (const p of players.current.values()) if (!p.video.paused) p.video.pause();
   }, []);
@@ -206,8 +211,14 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
     if (clock.playing) {
       for (const c of list) {
         const p = players.current.get(c.id);
-        if (!p || p.video.paused || p.video.seeking || p.video.readyState < 3) continue;
-        if (clock.follow(wallAt(spansOf(c.id), p.recorderId, p.video.currentTime, c.recorderId))) break;
+        if (!p || p.video.seeking || (p.video.paused && !p.video.ended) || (p.video.readyState < 3 && !p.video.ended)) continue;
+        const observed = wallAt(spansOf(c.id), p.recorderId, p.video.currentTime, c.recorderId);
+        if (clock.follow(observed)) break;
+        if (pos !== null && observed !== null && observed > pos + 1500 &&
+            !list.some(other => spansOf(other.id).some(span => span.start < observed && span.end > pos + 1500))) {
+          clock.seek(observed);
+          break;
+        }
       }
     }
     const t = clock.settle(list.map((c) => spansOf(c.id)));
@@ -240,6 +251,7 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
       }
       if (!p) continue;
       const v = p.video;
+      if (v.seeking) continue;
       const mediaRate = Math.min(clock.rate, maxMediaRate);
       if (v.playbackRate !== mediaRate) {
         try {
@@ -290,7 +302,12 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
       (message.type === "recording.changed" ? message.data.cameraId === c.id : message.data.recorderId === c.recorderId)));
     if (!affected.length) return;
     refreshDay.current();
-    if (clock.position !== null) for (const c of affected) loadPlay(c.id, clock.position, true);
+    // Heartbeats refresh the ruler, not a decoder already playing known footage.
+    const at = clock.position;
+    if (at !== null) for (const c of affected) {
+      const current = playsRef.current[c.id];
+      if (!current || !locate(current.spans, at, c.recorderId)) loadPlay(c.id, at, true);
+    }
   }), [data, clock, loadPlay]);
 
   // The day's timelines; today's are re-read every 30 s.
@@ -466,6 +483,7 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
               version={versions[c.id] ?? 0}
               gap={!!gaps[c.id]}
               muted={!sound || i !== selected}
+              startPosition={() => locate(spansOf(c.id), clock.position ?? day, c.recorderId)?.media ?? 0}
               onPlayer={onPlayer}
             >
               {tools}

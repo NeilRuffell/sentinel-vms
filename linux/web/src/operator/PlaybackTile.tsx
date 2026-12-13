@@ -23,6 +23,7 @@ export default function PlaybackTile({
   version,
   gap,
   muted,
+  startPosition,
   onPlayer,
   children,
 }: {
@@ -35,6 +36,7 @@ export default function PlaybackTile({
   version: number;
   gap: boolean;
   muted: boolean;
+  startPosition?: () => number;
   onPlayer: (cameraId: string, p: PlayerHandle | null) => void;
   /** Tile tools (maximize, remove), shown on hover. */
   children?: ReactNode;
@@ -43,6 +45,9 @@ export default function PlaybackTile({
   const ref = useRef<HTMLVideoElement>(null);
   const { token, error } = useVideoToken(session.client, recorderId ? camera.id : null, ["playback"], recorderId ?? undefined);
   const [failed, setFailed] = useState("");
+  const [buffering, setBuffering] = useState(true);
+  const startRef = useRef(startPosition);
+  startRef.current = startPosition;
   const latest = useRef("");
   latest.current = token?.token ?? "";
   const base = token ? videoBase(token, session.route, session.client.baseUrl) : "";
@@ -57,6 +62,12 @@ export default function PlaybackTile({
     const video = ref.current;
     if (!video || !sourceKey || !recorderId) return;
     setFailed("");
+    setBuffering(true);
+    const pending = () => setBuffering(true);
+    const decoded = () => setBuffering(false);
+    for (const event of ["waiting", "seeking", "emptied"]) video.addEventListener(event, pending);
+    for (const event of ["playing", "seeked", "loadeddata"]) video.addEventListener(event, decoded);
+    const position = startRef.current?.() ?? -1;
     const url = playbackUrl(baseRef.current, camera.id, from, to);
     const rewrite = (u: string) => (latest.current ? swapToken(u, latest.current) : u);
     let hls: Hls | null = null;
@@ -69,7 +80,7 @@ export default function PlaybackTile({
     if (Hls.isSupported()) {
       hls = new Hls({
         autoStartLoad: true,
-        startPosition: -1,
+        startPosition: position,
         maxBufferLength: 20,
         backBufferLength: 30,
         xhrSetup: (xhr, u) => {
@@ -90,10 +101,15 @@ export default function PlaybackTile({
       hls.attachMedia(video);
     } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
       video.src = url;
-      video.addEventListener("loadedmetadata", ready, { once: true });
+      video.addEventListener("loadedmetadata", () => {
+        if (position >= 0) video.currentTime = position;
+        ready();
+      }, { once: true });
     }
     return () => {
       done = true;
+      for (const event of ["waiting", "seeking", "emptied"]) video.removeEventListener(event, pending);
+      for (const event of ["playing", "seeked", "loadeddata"]) video.removeEventListener(event, decoded);
       onPlayerRef.current(camera.id, null);
       hls?.destroy();
       video.removeAttribute("src");
@@ -106,6 +122,7 @@ export default function PlaybackTile({
   else if (failed) status = failed;
   else if (!recorderId || gap) status = "No recording at this time";
   else if (!token) status = "Loading…";
+  else if (buffering) status = "Buffering recording…";
 
   return (
     <div className="tile op-pb-tile">

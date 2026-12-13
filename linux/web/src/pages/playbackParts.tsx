@@ -42,6 +42,7 @@ export function PlaybackTile({
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState("");
+  const [buffering, setBuffering] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [reconnecting, setReconnecting] = useState(false);
   const start = useRef(startPosition);
@@ -58,6 +59,11 @@ export function PlaybackTile({
     const video = ref.current;
     if (!video || !url) return;
     setFailed("");
+    setBuffering(true);
+    const pending = () => setBuffering(true);
+    const ready = () => setBuffering(false);
+    for (const event of ["waiting", "seeking", "emptied"]) video.addEventListener(event, pending);
+    for (const event of ["playing", "seeked", "loadeddata"]) video.addEventListener(event, ready);
     setReconnecting(false);
     report.current(video);
     let hls: Hls | undefined;
@@ -110,6 +116,8 @@ export function PlaybackTile({
     }
     return () => {
       reconnect.stop();
+      for (const event of ["waiting", "seeking", "emptied"]) video.removeEventListener(event, pending);
+      for (const event of ["playing", "seeked", "loadeddata"]) video.removeEventListener(event, ready);
       report.current(null);
       hls?.destroy();
       video.removeAttribute("src");
@@ -126,7 +134,7 @@ export function PlaybackTile({
           {camera.location && <div className="loc">{camera.location}</div>}
         </div>
       </div>
-      {(loading || !url || gap || failed || reconnecting) && (
+      {(loading || !url || gap || failed || reconnecting || buffering) && (
         <div className="placeholder pb-placeholder">
           <div>
             <span className="big">{failed ? "⚠" : "▶"}</span>
@@ -143,8 +151,10 @@ export function PlaybackTile({
               "Loading…"
             ) : !url ? (
               "No recordings on this day"
-            ) : (
+            ) : gap ? (
               "No recording at this time"
+            ) : (
+              "Buffering recording…"
             )}
           </div>
         </div>

@@ -269,11 +269,12 @@ export function usePlaybackEngine(ids: string[], selectedId: string | null) {
       if (!ids.some((id) => ps[id])) return; // playlists still loading
       const nowMs = Date.now();
       const expected = wallRef.current + dt;
-      let w = expected;
+      // Hold the recorded time while every decoder is loading or stalled.
+      let w = wallRef.current;
       for (const id of ids) {
         const v = videos.current.get(id);
         const p = ps[id];
-        if (!v || !p || v.paused || v.seeking || v.readyState < 3) continue;
+        if (!v || !p || v.seeking || (v.paused && !v.ended) || (v.readyState < 3 && !v.ended)) continue;
         const lw = mediaToWall(p.spans, v.currentTime);
         if (lw === null) continue;
         const othersBetween = lw > expected + 1500 && ids.some((o) => o !== id && recordedBetween(ps[o]?.spans ?? [], expected, lw));
@@ -315,10 +316,11 @@ export function usePlaybackEngine(ids: string[], selectedId: string | null) {
         }
         const mediaRate = Math.min(rateRef.current, 16); // browsers cap media playback; beyond it the clock runs ahead and tiles re-seek
         if (v.playbackRate !== mediaRate) v.playbackRate = mediaRate;
+        if (v.seeking || v.readyState === 0) continue;
         if (v.paused) {
           if (Math.abs(v.currentTime - m) > 0.3) v.currentTime = m;
           v.play().catch(() => {});
-        } else if (!v.seeking && Math.abs(v.currentTime - m) > 1.5) {
+        } else if (v.readyState >= 3 && Math.abs(v.currentTime - m) > 1.5) {
           v.currentTime = m;
         }
       }

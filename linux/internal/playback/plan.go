@@ -143,6 +143,16 @@ const (
 // full-res run covers (fillGaps). Every run gets its own EXT-X-MAP and a
 // discontinuity, so the resolution may change from one run to the next.
 func BuildPlan(files []File, from, to time.Time) Plan {
+	return buildPlan(files, from, to, minPiece)
+}
+
+// BuildMobilePlan reduces the bytes needed before remote playback begins,
+// while retaining keyframe boundaries and the original recording.
+func BuildMobilePlan(files []File, from, to time.Time) Plan {
+	return buildPlan(files, from, to, time.Second)
+}
+
+func buildPlan(files []File, from, to time.Time, pieceDuration time.Duration) Plan {
 	var runs []Run
 	var lows []*File
 	for fi := range files {
@@ -151,10 +161,10 @@ func BuildPlan(files []File, from, to time.Time) Plan {
 			lows = append(lows, f)
 			continue
 		}
-		runs = append(runs, fileRuns(f, from, to, false)...)
+		runs = append(runs, fileRuns(f, from, to, false, pieceDuration)...)
 	}
 	if len(lows) > 0 {
-		runs = append(runs, fillGaps(runs, lows, from, to)...)
+		runs = append(runs, fillGaps(runs, lows, from, to, pieceDuration)...)
 		sort.SliceStable(runs, func(i, j int) bool { return runs[i].Start().Before(runs[j].Start()) })
 	}
 	// Round piece durations; spans follow the rounded sums.
@@ -183,7 +193,7 @@ func BuildPlan(files []File, from, to time.Time) Plan {
 // fragment of overlap). Holes between full-res runs of gapTolerance or less
 // are left alone (the same slack a single file gets), so back-to-back
 // full-res clips never flip to low-res and back.
-func fillGaps(full []Run, lows []*File, from, to time.Time) []Run {
+func fillGaps(full []Run, lows []*File, from, to time.Time, pieceDuration time.Duration) []Run {
 	type iv struct{ a, b time.Time }
 	cov := make([]iv, 0, len(full))
 	for i := range full {
@@ -201,7 +211,7 @@ func fillGaps(full []Run, lows []*File, from, to time.Time) []Run {
 			return
 		}
 		for _, f := range lows {
-			out = append(out, fileRuns(f, cur, end, after)...)
+			out = append(out, fileRuns(f, cur, end, after, pieceDuration)...)
 		}
 	}
 	for _, c := range cov {
@@ -219,7 +229,7 @@ func fillGaps(full []Run, lows []*File, from, to time.Time) []Run {
 // fileRuns lays [from, to) out over one file. after: from is where full-res
 // footage ends (see fillGaps), so the run starts near from instead of up to
 // maxPreroll before it.
-func fileRuns(f *File, from, to time.Time, after bool) []Run {
+func fileRuns(f *File, from, to time.Time, after bool, pieceDuration time.Duration) []Run {
 	if !f.Index.Playable() || !f.Start.Before(to) || !f.End().After(from) {
 		return nil
 	}
@@ -296,7 +306,7 @@ func fileRuns(f *File, from, to time.Time, after bool) []Run {
 			}
 			run = &Run{File: f}
 			cur = &Piece{First: i, Offset: fr.Offset, Wall: key(i)}
-		case fr.Key && key(i).Sub(cur.Wall) >= minPiece:
+		case fr.Key && key(i).Sub(cur.Wall) >= pieceDuration:
 			cur.Last, cur.EndAtKey = i, true
 			cur.Size = fr.Offset + fr.Size - cur.Offset
 			cur.Dur = key(i).Sub(cur.Wall)

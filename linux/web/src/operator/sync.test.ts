@@ -44,6 +44,28 @@ describe("footage across recording servers", () => {
 });
 
 describe("SyncClock", () => {
+  it("holds during buffering and follows decoded playback without losing play intent", () => {
+    let now = 0;
+    const c = new SyncClock(() => now);
+    c.setDecoderDriven(true);
+    c.seek(30 * s);
+    c.play();
+    now = 10000;
+    expect(c.position).toBe(30 * s);
+    expect(c.playing).toBe(true);
+    expect(c.follow(30.25 * s)).toBe(true);
+    now = 20000;
+    expect(c.position).toBe(30.25 * s);
+    c.seek(50 * s);
+    expect(c.follow(30 * s)).toBe(false);
+    expect(c.position).toBe(50 * s);
+    c.pause();
+    c.setDecoderDriven(false);
+    c.play();
+    now += 1000;
+    expect(c.position).toBe(51 * s);
+  });
+
   it("runs at its rate, pauses, and follows a close player", () => {
     let now = 0;
     const c = new SyncClock(() => now);
