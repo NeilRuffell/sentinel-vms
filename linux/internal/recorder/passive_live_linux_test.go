@@ -24,11 +24,20 @@ func TestPassiveLiveHLS(t *testing.T) {
 		if r.Header.Get("Authorization")!="" || r.Header.Get("Cookie")!="" {t.Error("credentials forwarded")}
 		switch r.URL.Path {
 		case "/dashcam/index.m3u8":
+			// Reproduce the MediaMTX 1.21 cookie-check redirect, even
+			// when the incoming browser already supplied a cookie.
+			if r.URL.Query().Get("cookieCheck")!="1" {
+				http.Redirect(w,r,"/dashcam/index.m3u8?cookieCheck=1",302)
+				return
+			}
+			if len(r.URL.Query()["cookieCheck"])!=1 {t.Error("duplicate handshake parameter")}
+			if r.URL.Query().Has("probe") && r.URL.Query().Get("probe")!="keep" {t.Error("master query lost")}
 			_,_=w.Write([]byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nvideo.m3u8?session=abc\n"))
 		case "/dashcam/video.m3u8":
 			if r.URL.Query().Get("session")!="abc" {t.Error("session query lost")}
 			_,_=w.Write([]byte("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4?session=abc\"\n#EXTINF:1,\npart.m4s?session=abc\n"))
 		case "/dashcam/init.mp4","/dashcam/part.m4s":
+			if r.URL.Query().Get("session")!="abc" || r.URL.Query().Has("cookieCheck") {t.Error("incorrect media session query")}
 			_,_=w.Write([]byte("fixture media"))
 		case "/dashcam/redirect.m3u8":
 			http.Redirect(w,r,"/private",302)
@@ -71,10 +80,11 @@ func TestPassiveLiveHLS(t *testing.T) {
 		if w.Code!=403 {t.Fatalf("scope failure %d",w.Code)}
 	}
 	if requests.Load()!=0 {t.Fatal("unauthorized upstream access")}
-	for _,file:=range []string{"index.m3u8","video.m3u8?session=abc","init.mp4?session=abc","part.m4s?session=abc"}{
+	for _,file:=range []string{"index.m3u8","index.m3u8?cookieCheck=0&cookieCheck=2&probe=keep","video.m3u8?session=abc","init.mp4?session=abc","part.m4s?session=abc"}{
 		if w:=get(live,passiveTestCamera,file);w.Code!=200 || w.Body.Len()==0 || strings.Contains(w.Body.String(),up.URL){t.Fatalf("%s: %d %s",file,w.Code,w.Body.String())}
 	}
 	if !a.Status().Cameras[passiveTestCamera].Ready {t.Fatal("live response not reflected in status")}
+	if w:=get(live,passiveTestCamera,"index.m3u8?bad=%zz");w.Code!=400 {t.Fatalf("invalid master query accepted: %d",w.Code)}
 	for _,file:=range []string{"redirect.m3u8","unsafe.m3u8"} {
 		if w:=get(live,passiveTestCamera,file);w.Code!=502 {t.Fatalf("unsafe upstream response accepted: %d",w.Code)}
 	}

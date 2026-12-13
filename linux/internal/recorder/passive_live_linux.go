@@ -96,6 +96,16 @@ func (a *PassiveAgent) servePassiveLive(w http.ResponseWriter,r *http.Request) {
 	u:=*l.base
 	u.Path+="/"+file
 	u.RawQuery=r.URL.RawQuery
+	if file=="index.m3u8" {
+		// MediaMTX >= 1.21 redirects the first master request to
+		// ?cookieCheck=1. The agent never forwards cookies and must not
+		// follow redirects. Select MediaMTX's query-session handshake
+		// directly; other upstream URLs and redirects remain forbidden.
+		q,err:=url.ParseQuery(u.RawQuery)
+		if err!=nil {http.Error(w,"invalid live query",http.StatusBadRequest);return}
+		q.Set("cookieCheck","1")
+		u.RawQuery=q.Encode()
+	}
 	req,err:=http.NewRequestWithContext(r.Context(),r.Method,u.String(),nil)
 	if err!=nil {http.Error(w,"live stream unavailable",502);return}
 	resp,err:=l.client.Do(req)

@@ -58,15 +58,21 @@ def stop(p):
 
 def wait(check, label, timeout=90):
     until = time.monotonic() + timeout
+    last_error = None
     while time.monotonic() < until:
         try:
             value = check()
             if value:
                 return value
-        except (URLError, sqlite3.OperationalError):
-            pass
+        except HTTPError as e:
+            # Never include the URL: it may contain a video token.
+            last_error = f"HTTP {e.code}"
+            e.close()
+        except (URLError, sqlite3.OperationalError, TimeoutError) as e:
+            last_error = type(e).__name__
         time.sleep(0.25)
-    raise RuntimeError("timeout: " + label)
+    suffix = f" (last error: {last_error})" if last_error else ""
+    raise RuntimeError("timeout: " + label + suffix)
 
 
 def api(path, body=None, method=None):
@@ -173,7 +179,7 @@ def verify_playback(camera, recordings, window):
 
 def verify_live(camera):
     config = root / "external-mediamtx.yml"
-    config.write_text("""logLevel: warn
+    config.write_text("""logLevel: info
 rtspAddress: 127.0.0.1:39110
 rtspTransports: [tcp]
 rtmp: no
