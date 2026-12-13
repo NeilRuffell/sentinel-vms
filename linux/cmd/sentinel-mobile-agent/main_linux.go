@@ -40,6 +40,8 @@ func run() error {
 	cert:=flag.String("tls-cert","","trusted TLS certificate for non-loopback video")
 	key:=flag.String("tls-key","","TLS private key")
 	live:=flag.String("live-hls","","optional existing loopback MediaMTX HLS stream URL, e.g. http://127.0.0.1:8888/dashcam")
+	whep:=flag.String("live-whep","","optional existing loopback MediaMTX WebRTC stream URL, e.g. http://127.0.0.1:8889/dashcam")
+	icePort:=flag.Int("live-ice-port",8189,"existing MediaMTX WebRTC ICE port (advertised, not opened by agent)")
 	version:=flag.Bool("version",false,"print version")
 	flag.Parse()
 	if *version {fmt.Println(Version);return nil}
@@ -84,6 +86,7 @@ func run() error {
 	if err!=nil {return err}
 	defer a.Close()
 	if err:=a.ConfigureLiveHLS(*live);err!=nil {return err}
+	if err:=a.ConfigureLiveWHEP(*whep,*icePort);err!=nil {return err}
 	client:=&remote.Client{ID:id,Recorder:a,Version:Version,VideoURL:*video}
 	mux:=http.NewServeMux()
 	mux.Handle(videogw.Prefix,remote.VideoPlane(a.Video(),a.VideoTokens))

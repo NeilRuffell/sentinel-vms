@@ -93,3 +93,57 @@ func TestPassiveLiveHLS(t *testing.T) {
 	n:=requests.Load()
 	if w:=get(live,passiveTestCamera,"index.m3u8");w.Code==200 || requests.Load()!=n {t.Fatal("removed assignment accessed upstream")}
 }
+
+func TestPassiveWHEPSignaling(t *testing.T) {
+	const session="11111111-1111-4111-8111-111111111111"
+	var requests atomic.Int32
+	up:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		requests.Add(1)
+		if r.Header.Get("Cookie")!="" || r.Header.Get("Authorization")!="" {t.Error("credentials forwarded")}
+		switch {
+		case r.Method=="POST" && r.URL.Path=="/dashcam/whep":
+			w.Header().Set("Location","/dashcam/whep/"+session)
+			w.Header().Set("Content-Type","application/sdp")
+			w.WriteHeader(201)
+			_,_=w.Write([]byte("v=0\r\n"))
+		case (r.Method=="PATCH" || r.Method=="DELETE") && r.URL.Path=="/dashcam/whep/"+session:
+			w.WriteHeader(204)
+		default: t.Error("wrong upstream route");http.NotFound(w,r)
+		}
+	}))
+	defer up.Close()
+	data,source:=t.TempDir(),t.TempDir()
+	if err:=os.Chmod(data,0700);err!=nil {t.Fatal(err)}
+	a,err:=OpenPassiveAgent(data,source,"","whep-test","test")
+	if err!=nil {t.Fatal(err)}
+	defer a.Close()
+	if err:=a.ConfigureLiveWHEP("http://example.com:8889/dashcam",8189);err==nil {t.Fatal("nonlocal WHEP origin")}
+	if err:=a.ConfigureLiveWHEP(up.URL+"/dashcam",8189);err!=nil {t.Fatal(err)}
+	pub,priv,err:=ed25519.GenerateKey(rand.Reader)
+	if err!=nil {t.Fatal(err)}
+	snap:=link.Snapshot{Rev:1,VideoTokenKeys:[]string{videotoken.EncodePublicKey(pub)},Cameras:[]link.CameraConfig{{ID:passiveTestCamera,Onboard:true,Mobile:&link.MobileSettings{Retention:"keep"},RecordingMode:link.RecordContinuous}}}
+	if _,err:=a.ApplyConfig(context.Background(),snap);err!=nil {t.Fatal(err)}
+	if !a.Status().Capabilities.WebRTC.Enabled || requests.Load()!=0 {t.Fatal("capability or idle traffic")}
+	gate:=&videogw.Gateway{Verify:func(tok string)(videotoken.Claims,error){return a.VideoTokens().Verify(tok)},Plane:func(videotoken.Claims)http.Handler{return a.Video()}}
+	sign:=func(right videotoken.Right)string{
+		tok,_,err:=videotoken.NewSigner(priv).Sign(videotoken.Claims{Camera:passiveTestCamera,Subject:"operator",Audience:"whep-test",Rights:[]videotoken.Right{right}},time.Minute)
+		if err!=nil {t.Fatal(err)}
+		return tok
+	}
+	call:=func(tok,method,camera,suffix,ct string)*httptest.ResponseRecorder{
+		w:=httptest.NewRecorder()
+		r:=httptest.NewRequest(method,"/v/"+tok+"/webrtc/"+camera+"/whep"+suffix,strings.NewReader("v=0\r\n"))
+		r.Header.Set("Content-Type",ct)
+		r.Header.Set("Cookie","private=1")
+		gate.ServeHTTP(w,r)
+		return w
+	}
+	live:=sign(videotoken.Live)
+	if w:=call(sign(videotoken.Playback),"POST",passiveTestCamera,"","application/sdp");w.Code!=403 {t.Fatal("playback token",w.Code)}
+	if w:=call(live,"POST",passiveTestOther,"","application/sdp");w.Code!=403 {t.Fatal("other camera",w.Code)}
+	if requests.Load()!=0 {t.Fatal("unauthorized upstream")}
+	w:=call(live,"POST",passiveTestCamera,"","application/sdp")
+	if w.Code!=201 || !strings.HasSuffix(w.Header().Get("Location"),"/webrtc/"+passiveTestCamera+"/whep/"+session) {t.Fatal(w.Code,w.Header())}
+	if w:=call(live,"PATCH",passiveTestCamera,"/"+session,"application/trickle-ice-sdpfrag");w.Code!=204 {t.Fatal("patch",w.Code)}
+	if w:=call(live,"DELETE",passiveTestCamera,"/"+session,"");w.Code!=204 {t.Fatal("delete",w.Code)}
+}

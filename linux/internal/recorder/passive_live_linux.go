@@ -1,7 +1,7 @@
 package recorder
 
 // Live viewing is strictly request driven, through the existing video-token
-// gateway. No MediaMTX supervisor, polling, WHEP or remote URL configuration.
+// gateway. No MediaMTX supervisor, polling or remote URL configuration.
 import (
 	"errors"
 	"io"
@@ -32,22 +32,28 @@ var passiveURI = regexp.MustCompile(`URI="([^"]+)"`)
 // argument disables live viewing. Only an explicit local MediaMTX path
 // is accepted; management snapshots cannot alter this setting.
 func (a *PassiveAgent) ConfigureLiveHLS(raw string) error {
-	if raw=="" { a.live=nil; return nil }
+	l,err:=newPassiveLive(raw)
+	if err!=nil {return err}
+	a.live=l
+	return nil
+}
+
+func newPassiveLive(raw string)(*passiveLive,error) {
+	if raw=="" {return nil,nil}
 	u,err:=url.Parse(raw)
 	if err!=nil || u.Scheme!="http" || !net.ParseIP(u.Hostname()).IsLoopback() ||
 		u.User!=nil || u.RawQuery!="" || u.ForceQuery || u.Fragment!="" ||
 		u.RawPath!="" || !passiveStreamPath.MatchString(u.Path) {
-		return errors.New("live-hls must be an HTTP loopback IP, explicit port and stream path")
+		return nil,errors.New("live origin must be an HTTP loopback IP, explicit port and stream path")
 	}
 	port,err:=strconv.Atoi(u.Port())
-	if err!=nil || port<1 || port>65535 {return errors.New("live-hls requires a valid port")}
-	a.live=&passiveLive{base:u,slots:make(chan struct{},4),client:&http.Client{
+	if err!=nil || port<1 || port>65535 {return nil,errors.New("live origin requires a valid port")}
+	return &passiveLive{base:u,slots:make(chan struct{},4),client:&http.Client{
 		Timeout:20*time.Second,
 		Transport:&http.Transport{Proxy:nil,DialContext:(&net.Dialer{Timeout:3*time.Second}).DialContext,
 			MaxIdleConnsPerHost:4,IdleConnTimeout:30*time.Second,DisableKeepAlives:false},
 		CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse},
-	}}
-	return nil
+	}},nil
 }
 
 func (a *PassiveAgent) passiveLiveStatus() link.CameraStatus {

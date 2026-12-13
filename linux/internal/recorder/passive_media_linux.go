@@ -3,6 +3,8 @@ package recorder
 import (
 	"context"
 	"errors"
+	"io"
+	"time"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,6 +18,7 @@ type passiveMedia struct {
 	dir *os.File
 	record *playback.ExternalRecording
 	index *playback.Index
+	reader io.ReaderAt
 	size int64
 	digest string
 	id string
@@ -26,6 +29,10 @@ func (m *passiveMedia) close(){m.record.File.Close();m.dir.Close()}
 // Reopen the actual original under the trusted directory. Verify the immutable
 // identity before serving it; never accept a caller-supplied local filename.
 func (a *PassiveAgent) openVerified(ctx context.Context,camera,name string)(*passiveMedia,error) {
+	return a.openPassiveMedia(ctx,camera,name,false)
+}
+
+func (a *PassiveAgent) openPassiveMedia(ctx context.Context,camera,name string, pieces bool)(*passiveMedia,error) {
 	if current,ok:=a.camera();!ok || current.ID!=camera || !videogw.ValidSegmentName(name) || !strings.HasSuffix(name,"Z.mp4") {
 		return nil,errors.New("unknown passive recording")
 	}
@@ -44,12 +51,20 @@ func (a *PassiveAgent) openVerified(ctx context.Context,camera,name string)(*pas
 	defer func(){if !ok {m.close()}}()
 	st,err:=f.File.Stat()
 	if err!=nil || st.Size()!=m.size || f.CanonicalName!=name { return nil,errors.New("external recording changed") }
-	m.index,err=playback.ReadIndex(f.File,m.size)
-	if err!=nil || !m.index.Complete(m.size) || !playback.ValidInventoryIndex(m.index.Fragments,m.size,m.index.Duration()) {
-		return nil,errors.New("external recording incomplete")
+	m.reader=f.File
+	if pieces {
+		entry,err:=a.playbackCache.get(ctx,f.File,m.id,m.digest,m.size)
+		if err!=nil {return nil,err}
+		m.index=entry.index
+		m.reader=&passiveBlockReader{ctx:ctx,source:f.File,size:m.size,hashes:entry.hashes,block:-1}
+	} else {
+		m.index,err=playback.ReadIndex(f.File,m.size)
+		if err!=nil || !m.index.Complete(m.size) || !playback.ValidInventoryIndex(m.index.Fragments,m.size,m.index.Duration()) {
+			return nil,errors.New("external recording incomplete")
+		}
+		digest,err:=passiveDigest(ctx,f.File,m.size)
+		if err!=nil || digest!=m.digest { return nil,errors.New("external recording digest changed") }
 	}
-	digest,err:=passiveDigest(ctx,f.File,m.size)
-	if err!=nil || digest!=m.digest { return nil,errors.New("external recording digest changed") }
 	if err:=f.Recheck(dir);err!=nil { return nil,err }
 	if current,ok:=a.camera();!ok || current.ID!=camera {return nil,errors.New("passive assignment changed")}
 	ok=true
@@ -61,6 +76,9 @@ func (a *PassiveAgent) openVerified(ctx context.Context,camera,name string)(*pas
 func (a *PassiveAgent) Video() http.Handler {
 	mux:=http.NewServeMux()
 	mux.HandleFunc("GET /live/{id}/{file}",a.servePassiveLive)
+	mux.HandleFunc("POST /webrtc/{id}/whep",a.servePassiveWHEP)
+	mux.HandleFunc("PATCH /webrtc/{id}/whep/{session}",a.servePassiveWHEP)
+	mux.HandleFunc("DELETE /webrtc/{id}/whep/{session}",a.servePassiveWHEP)
 	mux.HandleFunc("GET /recordings/{id}/{file}",a.servePassive)
 	mux.HandleFunc("GET /api/v1/cameras/{id}/init/{file}",a.servePassive)
 	mux.HandleFunc("GET /api/v1/cameras/{id}/pieces/{file}",a.servePassive)
@@ -69,12 +87,16 @@ func (a *PassiveAgent) Video() http.Handler {
 
 func (a *PassiveAgent) servePassive(w http.ResponseWriter,r *http.Request){
 	if r.URL.Query().Get("tier")=="low" {http.NotFound(w,r);return}
+	// A short bounded wait avoids rejecting normal parallel browser init/piece
+	// requests. Workers remain limited to two; cancellation stops the wait.
+	wait:=time.NewTimer(3*time.Second)
+	defer wait.Stop()
 	select {
 	case a.videoSlots<-struct{}{}: defer func(){<-a.videoSlots}()
 	case <-r.Context().Done():return
-	default: http.Error(w,"passive media busy",http.StatusServiceUnavailable);return
+	case <-wait.C: http.Error(w,"passive media busy",http.StatusServiceUnavailable);return
 	}
-	m,err:=a.openVerified(r.Context(),r.PathValue("id"),r.PathValue("file"))
+	m,err:=a.openPassiveMedia(r.Context(),r.PathValue("id"),r.PathValue("file"),!strings.HasPrefix(r.URL.Path,"/recordings/"))
 	if err!=nil {http.NotFound(w,r);return}
 	defer m.close()
 	w.Header().Set("Content-Type","video/mp4")
@@ -89,9 +111,9 @@ func (a *PassiveAgent) servePassive(w http.ResponseWriter,r *http.Request){
 	if strings.Contains(r.URL.Path,"/init/") {
 		if originalStream(r) {
 			b=make([]byte,m.index.InitSize)
-			_,err=m.record.File.ReadAt(b,0)
+			_,err=m.reader.ReadAt(b,0)
 		} else {
-			b,err=m.index.WebInit(m.record.File)
+			b,err=m.index.WebInit(m.reader)
 		}
 	} else {
 		q:=r.URL.Query()
@@ -102,7 +124,7 @@ func (a *PassiveAgent) servePassive(w http.ResponseWriter,r *http.Request){
 		}
 		cut:=m.index.CutWeb
 		if originalStream(r) {cut=m.index.Cut}
-		b,err=cut(m.record.File,first,last,q.Get("key")=="1")
+		b,err=cut(m.reader,first,last,q.Get("key")=="1")
 	}
 	if err!=nil || m.record.Recheck(m.dir)!=nil {http.NotFound(w,r);return}
 	if current,ok:=a.camera();!ok || current.ID!=r.PathValue("id") {http.NotFound(w,r);return}

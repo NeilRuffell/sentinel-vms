@@ -41,6 +41,9 @@ type PassiveAgent struct {
 	scanMu sync.Mutex
 	videoSlots chan struct{}
 	live *passiveLive // configured locally before Run or Video
+	whep *passiveLive
+	whepICEPort int
+	playbackCache passivePlaybackCache
 	lastInventory map[string]bool
 	lastInventoryAt time.Time
 	lastInventoryCamera string
@@ -138,6 +141,7 @@ func (a *PassiveAgent) Status() link.ServerStatus {
 	cfg:=r.config()
 	out:=link.ServerStatus{ServerID:r.ServerID,Version:r.Version,Time:time.Now().UnixMilli(),ConfigRev:cfg.Rev,
 		Capabilities:link.Capabilities{Onboard:true},Cameras:map[string]link.CameraStatus{}}
+	if a.whep!=nil {out.Capabilities.WebRTC=link.WebRTCStatus{Enabled:true,ICEPort:a.whepICEPort}}
 	if len(cfg.Cameras)==1 {
 		cam:=cfg.Cameras[0]
 		// Only actual on-demand live responses establish readiness; never
