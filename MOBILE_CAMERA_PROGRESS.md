@@ -123,6 +123,10 @@ Initial release build stopped on a curl TLS unexpected EOF during ARM64 download
 
 Owner reported both staged agent SHA256SUMS checks passed, file confirmed x86-64 and aarch64 ELF dynamically linked binaries, and packaged AMD64 server and agent printed version 0.0.0-67d3b77. ARM64 execution remains untested. Docker absent on laptop; owner requests container validation on TrueNAS instead. Preserve production container and data; isolated candidate first. No production changes performed.
 
+## TrueNAS local source-build path (no CI)
+
+Owner prefers a direct build from GitHub on TrueNAS because laptop is on a slow mobile connection. Added linux/packaging/Dockerfile.source: pinned Node 24.19.0 and Go 1.27.1 build stages, existing release script and checksum pins, BuildKit caches, scratch exporter containing the normal Docker context and standalone agent archives. Builds both Linux architectures like the already tested release script. No host compiler installation, GitHub Actions, registry publication or laptop upload needed. Existing runtime Dockerfile unchanged. New source-build wrapper not executed; exact builder image tag availability and TrueNAS BuildKit execution still require verification. Existing Sentinel replacement explicitly requested by owner for test environment; inspect deployment config and preserve rollback/data before replacement. No live container changed by this commit.
+
 ## Implementation and test installation (synthetic fixture only)
 
 Build the web assets and Linux binary with the pinned repository toolchain on an isolated build host or CI. The existing `linux/e2e/mobile.py` uses synthetic MediaMTX sources, disposable directories, loopback listeners, and the explicit managed-fixture opt-in. It is not a hardware installation procedure. Do not run a second recorder against the Pi stream, change existing MediaMTX or uploader configuration, enable deletion, or install the original managed mode on the Pi. The external-agent installation procedure is blocked until the implementation and independent tests pass.
