@@ -9,6 +9,22 @@ import (
 	"sentinel-linux/internal/store"
 )
 
+// A passive onboard agent has no managed media engine. Its Ready bit only
+// records recent successful on-demand live reads, so using that bit as the
+// client admission gate prevents the first request (and every idle restart).
+// Require a reported camera assignment; callers must check connectivity first.
+func passiveMobileConnected(c *store.Camera, rs link.ServerStatus) bool {
+	_, assigned := rs.Cameras[c.ID]
+	return c.Mobile != nil && rs.Capabilities.Onboard && !rs.Media.Running && assigned
+}
+
+func passiveMobileMessage(ready bool) string {
+	if ready {
+		return "Online"
+	}
+	return "Connected; live on demand"
+}
+
 var networkUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func (s *Server) mobilePolicy(ctx context.Context, in *store.CameraInput, m *store.MobileSettings, cur *store.Camera) error {

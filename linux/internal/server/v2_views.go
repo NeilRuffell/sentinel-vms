@@ -205,6 +205,9 @@ func toV2Camera(c *store.Camera, rs link.ServerStatus, connected bool) v2Camera 
 	switch {
 	case !connected:
 		v.Status.Online, v.Status.Message = false, "Recording server offline"
+	case passiveMobileConnected(c, rs):
+		v.Status.Online = true
+		v.Status.Message = passiveMobileMessage(st.Ready)
 	case !rs.Media.Running:
 		v.Status.Online, v.Status.Message = false, "Media engine starting"
 	case c.IsPhone():

@@ -144,6 +144,9 @@ func (s *Server) handleListCameras(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !connected:
 			v.Online, v.StatusMsg = false, "Recording server offline"
+		case passiveMobileConnected(&c, status):
+			v.Online = true
+			v.StatusMsg = passiveMobileMessage(st.Ready)
 		case !status.Media.Running:
 			v.StatusMsg = "Media engine starting"
 		case c.IsPhone() && st.Push != nil && st.Push.Streaming: // WAVE23

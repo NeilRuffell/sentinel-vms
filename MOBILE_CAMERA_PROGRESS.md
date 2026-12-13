@@ -247,3 +247,7 @@ Implementation paths relative to the repository root, grouped by the existing pa
 - linux/web/src/shared/Timeline.tsx
 - linux/web/src/shared/events.ts
 - linux/web/src/shared/recordingSource.css
+
+## Hardware live-view admission correction
+
+Owner confirmed successful passive enrollment/control connection, validated trusted HTTPS access and DNS from the management host, and restored the external MediaMTX service after stopping it during testing. Local HLS returns a valid 1080p30 AVC master playlist. The dashboard showed the passive camera offline: the v1 and v2 status converters used managed media engine readiness, while the passive agent only sets Ready after a successful viewer request, and the web tiles gate their first request on Online. Both converters now admit an assigned connected passive onboard camera before its first read, reporting "Connected; live on demand" until recent successful media reads. No polling, new transport, policy/retention change or agent rebuild. This treats Online for passive cameras as admission/reachability rather than proof of current capture; optional unconfigured or failed upstream HLS can still fail when opened. Added table-driven v2 status regression cases; full build, test execution, v1 integration and real browser playback not yet verified. No deployment or source recording changes made by this commit.

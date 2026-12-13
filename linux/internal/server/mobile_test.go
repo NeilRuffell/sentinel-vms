@@ -4,6 +4,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"sentinel-linux/internal/link"
+	"sentinel-linux/internal/store"
 )
 
 func TestMobileCameraPolicy(t *testing.T) {
@@ -54,5 +57,41 @@ func TestMobileCameraPolicy(t *testing.T) {
 	p = m["mobile"].(map[string]any)
 	if p["automaticArchive"] != true || p["delayHours"] != float64(12) || p["persistentMetadata"] != false || m["recorderId"] != "device" {
 		t.Fatal(p)
+	}
+}
+
+// Idle passive agents must be viewable without claiming a verified stream.
+// A disconnected agent or missing assignment must not become viewable, and
+// ordinary cameras still require a ready media engine.
+func TestMobileLiveAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mobile, onboard, running, assigned, ready, connected, online bool
+		message string
+	}{
+		{"idle passive", true, true, false, true, false, true, true, "Connected; live on demand"},
+		{"active passive", true, true, false, true, true, true, true, "Online"},
+		{"offline passive", true, true, false, true, true, false, false, "Recording server offline"},
+		{"unassigned passive", true, true, false, false, false, true, false, "Media engine starting"},
+		{"ordinary idle", false, false, true, true, false, true, false, "No signal"},
+		{"ordinary ready", false, false, true, true, true, true, true, "Online"},
+		{"managed mobile idle", true, true, true, true, false, true, false, "No signal"},
+		{"non-mobile on onboard", false, true, false, true, false, true, false, "Media engine starting"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := store.Camera{ID: "camera"}
+			if tc.mobile {
+				c.Mobile = &store.MobileSettings{}
+			}
+			rs := link.ServerStatus{Capabilities: link.Capabilities{Onboard: tc.onboard}, Cameras: map[string]link.CameraStatus{}}
+			rs.Media.Running = tc.running
+			if tc.assigned {
+				rs.Cameras[c.ID] = link.CameraStatus{Ready: tc.ready}
+			}
+			got := toV2Camera(&c, rs, tc.connected).Status
+			if got.Online != tc.online || got.Message != tc.message {
+				t.Fatalf("status = %+v, want online=%v message=%q", got, tc.online, tc.message)
+			}
+		})
 	}
 }
