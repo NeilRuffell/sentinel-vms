@@ -1,0 +1,23 @@
+# Disposable local packaging check ONLY. Do not use the production compose
+# project name or attach production datasets. Use a unique -p project name.
+# The agent remains a separate external appliance, never a container here.
+services:
+  sentinel:
+    image: "${SENTINEL_TEST_IMAGE:?set a locally built candidate image tag}"
+    pull_policy: never
+    init: true
+    restart: "no"
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:${SENTINEL_TEST_HTTP_PORT:-39090}:8090"
+      - "127.0.0.1:${SENTINEL_TEST_CONTROL_PORT:-39091}:8091"
+    environment:
+      TZ: Etc/UTC
+      SENTINEL_ROLE: all
+      SENTINEL_CONTROL_LISTEN: ":8091"
+      SENTINEL_CONTROL_HOSTS: "127.0.0.1"
+    command: ["-webrtc-port", "0"]
+    volumes:
+      - test-data:/data
+volumes:
+  test-data:

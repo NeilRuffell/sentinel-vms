@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds release archives for Linux amd64 + arm64:
 #   dist/sentinel-<version>-linux-<arch>.tar.gz  (sentinel, mediamtx, systemd unit, installer)
+#   dist/sentinel-mobile-agent-<version>-linux-<arch>.tar.gz (passive agent only)
 # and a Docker build context in dist/docker/ (Dockerfile + docker-compose.yml),
 # and, when run on a Mac, for macOS arm64 + amd64 + universal:
 #   dist/sentinel-<version>-macos-<arch>.zip     (sentinel, mediamtx, ffmpeg, cloudflared,
@@ -26,10 +27,10 @@ CLOUDFLARED_SHA256_arm64="e6422b9d4f72d3194bc5a38676f13667c06666523217b842a877d7
 # GitHub's asset digests. Bump all four together.
 # BtbN deletes autobuilds after about two weeks, so an old pin 404s in CI
 # (local builds keep working from the cache). Re-pin before tagging a release.
-FFMPEG_RELEASE="autobuild-2026-10-20-13-08"
-FFMPEG_BUILD="ffmpeg-n8.1.3-18-g46d899d7a0"
-FFMPEG_SHA256_amd64="6369d7e2e647d3b467ba01b5779f211fb45acf5895a15514e0426f959d3563b4"
-FFMPEG_SHA256_arm64="012b273562a8139b4d11151a5fe5d6051f09cd02259004a2d345921c69158597"
+FFMPEG_RELEASE="autobuild-2026-12-13-12-49"
+FFMPEG_BUILD="ffmpeg-n8.1.4-18-g22b33bc196"
+FFMPEG_SHA256_amd64="9ace05149d54470ffd49eb9db1ce2ecfc9bdb3431f921c6a617335e9532edf6b"
+FFMPEG_SHA256_arm64="d0e9b053a015e67b56b1faf91366fc0018422703f8922e1d33b685d8a18f3425"
 # Person/vehicle detection: ONNX Runtime (MIT; sha256 = GitHub asset digests)
 # and YOLOX-Tiny (Apache-2.0; Megvii publishes no digest — pinned on first download).
 ORT_VERSION="1.30.0"
@@ -133,7 +134,7 @@ for ARCH in $LINUX_ARCHES; do
     case "$ARCH" in amd64) FFARCH=linux64 ;; arm64) FFARCH=linuxarm64 ;; esac
     FFTAR="$FFMPEG_BUILD-$FFARCH-lgpl-8.1.tar.xz"
     [ -f "$CACHE/$FFTAR" ] || curl -fsSL -o "$CACHE/$FFTAR" \
-        "https://github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_RELEASE/$FFTAR"
+        "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$FFMPEG_RELEASE/$FFTAR"
     FF_EXPECTED_VAR="FFMPEG_SHA256_$ARCH"
     if [ "$(shasum -a 256 "$CACHE/$FFTAR" | cut -d' ' -f1)" != "${!FF_EXPECTED_VAR}" ]; then
         echo "ERROR: checksum mismatch for $FFTAR" >&2
@@ -164,8 +165,8 @@ Sentinel VMS for Linux bundles these unmodified third-party programs:
 - ONNX Runtime $ORT_VERSION (MIT) — https://github.com/microsoft/onnxruntime — license in onnxruntime-LICENSE.txt
 - YOLOX-Tiny object detection model (Apache-2.0, Megvii) — https://github.com/Megvii-BaseDetection/YOLOX
 - FFmpeg $FFMPEG_BUILD, LGPL-2.1-or-later build by BtbN — license in ffmpeg-LICENSE.txt.
-  Binary: https://github.com/BtbN/FFmpeg-Builds/releases/tag/$FFMPEG_RELEASE
-  Source: https://github.com/FFmpeg/FFmpeg (build scripts: https://github.com/BtbN/FFmpeg-Builds)
+  Binary: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/$FFMPEG_RELEASE
+  Source: https://github.com/FFmpeg/FFmpeg (build scripts: https://github.com/FFmpeg-Builds/FFmpeg-Builds)
 NOTICE
 
     cp "$ROOT/packaging/sentinel.service" "$ROOT/packaging/install.sh" "$ROOT/packaging/docker-compose.yml" "$STAGE/"
@@ -175,12 +176,23 @@ NOTICE
     if tar --version 2>/dev/null | grep -q bsdtar; then TAR_FLAGS=(--no-xattrs --no-mac-metadata); fi
     COPYFILE_DISABLE=1 tar ${TAR_FLAGS[@]+"${TAR_FLAGS[@]}"} -czf "$STAGE.tar.gz" -C "$DIST" "$(basename "$STAGE")"
 
+    # Separate passive appliance artifact. Never include a second VMS or
+    # MediaMTX in the Pi package, or auto-install it on the server.
+    AGENT_STAGE="$DIST/sentinel-mobile-agent-$VERSION-linux-$ARCH"
+    mkdir -p "$AGENT_STAGE"
+    (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath \
+        -ldflags "-s -w -X main.Version=$VERSION" -o "$AGENT_STAGE/sentinel-mobile-agent" ./cmd/sentinel-mobile-agent)
+    cp "$ROOT/../LICENSE" "$AGENT_STAGE/LICENSE"
+    cp "$ROOT/packaging/mobile-agent.md" "$AGENT_STAGE/README.md"
+    (cd "$AGENT_STAGE" && shasum -a 256 sentinel-mobile-agent LICENSE README.md > SHA256SUMS)
+    COPYFILE_DISABLE=1 tar ${TAR_FLAGS[@]+"${TAR_FLAGS[@]}"} -czf "$AGENT_STAGE.tar.gz" -C "$DIST" "$(basename "$AGENT_STAGE")"
+
     mkdir -p "$DIST/docker/linux-$ARCH/licenses"
     cp -R "$STAGE/sentinel" "$STAGE/mediamtx" "$STAGE/cloudflared" "$STAGE/ffmpeg" "$STAGE/lib" "$STAGE/models" "$DIST/docker/linux-$ARCH/"
     cp "$STAGE/THIRD-PARTY.txt" "$STAGE/ffmpeg-LICENSE.txt" "$STAGE/onnxruntime-LICENSE.txt" "$DIST/docker/linux-$ARCH/licenses/"
 done
 if [ -n "$LINUX_ARCHES" ]; then
-    cp "$ROOT/packaging/Dockerfile" "$ROOT/packaging/docker-compose.yml" "$DIST/docker/"
+    cp "$ROOT/packaging/Dockerfile" "$ROOT/packaging/docker-compose.yml" "$ROOT/packaging/docker-compose.mobile-test.yml" "$DIST/docker/"
     # Empty /data owned by nonroot in the image (see Dockerfile).
     mkdir -p "$DIST/docker/rootfs/data" && chmod 0750 "$DIST/docker/rootfs/data"
 fi
