@@ -27,7 +27,8 @@ import (
 //		   the per-camera cameras.homekit switch.
 //	 5  operator views
 //	 6  mobile settings, recorder assignment and segment inventory
-const SchemaVersion = 6
+//	 7  read-only external mobile archive mapping
+const SchemaVersion = 7
 
 type migration struct {
 	version int
@@ -150,6 +151,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS mobile_device_owner ON cameras(recorder_id) WH
  CREATE TRIGGER IF NOT EXISTS mobile_owner_update BEFORE UPDATE OF recorder_id ON cameras
  WHEN (OLD.mobile_settings!='' AND NEW.recorder_id!=OLD.recorder_id) OR EXISTS(SELECT 1 FROM cameras WHERE recorder_id=NEW.recorder_id AND id!=NEW.id AND mobile_settings!='')
  BEGIN SELECT RAISE(ABORT,'onboard device assignment conflict'); END;`},
+	{7, "external mobile archives", `
+CREATE TABLE IF NOT EXISTS mobile_external_archives (
+ camera_id TEXT NOT NULL, id TEXT NOT NULL, root TEXT NOT NULL, relative_path TEXT NOT NULL,
+ mtime_ns INTEGER NOT NULL, idx BLOB NOT NULL, hashes BLOB NOT NULL,
+ available INTEGER NOT NULL DEFAULT 1,
+ PRIMARY KEY(camera_id,id),
+ UNIQUE(camera_id,root,relative_path),
+ FOREIGN KEY(camera_id,id) REFERENCES mobile_segments(camera_id,id) ON DELETE CASCADE
+);`},
 }
 
 // prepareMigration runs before Open touches the schema. For a database

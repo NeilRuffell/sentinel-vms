@@ -31,11 +31,21 @@ func (s *Server) mobileSource(cam *store.Camera, onboard bool, archive string) (
 	return "", "unavailable"
 }
 
+// External archives use the local archive location but are only available
+// with their explicitly configured read-only root and verified registry row.
+func (s *Server) mobileSourceExternal(cam *store.Camera, onboard bool, archive, root string, available bool) (string, string) {
+	if root != "" && (s.externalArchive == nil || s.externalArchive.camera != cam.ID || s.externalArchive.path != root || !available) {
+		archive = ""
+	}
+	return s.mobileSource(cam, onboard, archive)
+}
+
 func (s *Server) mobilePlan(ctx context.Context, cam *store.Camera, from, to time.Time) (playback.Plan, footageTimeline, error) {
 	tl := footageTimeline{Spans: []footageSpan{}, Pending: []footageSpan{}}
 	var plan playback.Plan
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT name,start_ns,duration_ns,size,low,(onboard AND NOT missing),COALESCE(archive_recorder_id,''),fragments
- FROM mobile_segments WHERE camera_id=? AND start_ns<? AND start_ns+duration_ns>? ORDER BY start_ns,low,id LIMIT 10001`, cam.ID, to.UnixNano(), from.UnixNano())
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT m.name,m.start_ns,m.duration_ns,m.size,m.low,(m.onboard AND NOT m.missing),COALESCE(m.archive_recorder_id,''),m.fragments,COALESCE(e.root,''),COALESCE(e.available,0)
+ FROM mobile_segments m LEFT JOIN mobile_external_archives e ON e.camera_id=m.camera_id AND e.id=m.id
+ WHERE m.camera_id=? AND m.start_ns<? AND m.start_ns+m.duration_ns>? ORDER BY m.start_ns,m.low,m.id LIMIT 10001`, cam.ID, to.UnixNano(), from.UnixNano())
 	if err != nil {
 		return plan, tl, err
 	}
@@ -47,9 +57,10 @@ func (s *Server) mobilePlan(ctx context.Context, cam *store.Camera, from, to tim
 		var f playback.File
 		var start, duration int64
 		var onboard bool
-		var archive string
+		var archive, externalRoot string
+		var externalAvailable bool
 		var raw []byte
-		if err := rows.Scan(&f.Name, &start, &duration, &f.Size, &f.Low, &onboard, &archive, &raw); err != nil {
+		if err := rows.Scan(&f.Name, &start, &duration, &f.Size, &f.Low, &onboard, &archive, &raw, &externalRoot, &externalAvailable); err != nil {
 			return plan, tl, err
 		}
 		total += len(raw)
@@ -57,7 +68,7 @@ func (s *Server) mobilePlan(ctx context.Context, cam *store.Camera, from, to tim
 			return plan, tl, errors.New("mobile timeline too large")
 		}
 		f.Start = time.Unix(0, start)
-		_, loc := s.mobileSource(cam, onboard, archive)
+		_, loc := s.mobileSourceExternal(cam, onboard, archive, externalRoot, externalAvailable)
 		quality := f.Quality()
 		if loc == "unavailable" {
 			if archive != "" || cam.Mobile.PersistentMetadata == nil || *cam.Mobile.PersistentMetadata {
@@ -123,12 +134,21 @@ func (s *Server) mobileVideo(w http.ResponseWriter, r *http.Request, cam *store.
 	name := path.Base(r.URL.Path)
 	low := r.URL.Query().Get("tier") == "low" && !strings.HasPrefix(r.URL.Path, "/recordings/")
 	var onboard bool
-	var dest string
-	err := s.Store.DB.QueryRowContext(r.Context(), `SELECT (onboard AND NOT missing),COALESCE(archive_recorder_id,'') FROM mobile_segments WHERE camera_id=? AND name=? AND low=?`, id, name, low).Scan(&onboard, &dest)
-	rid, _ := s.mobileSource(cam, onboard, dest)
+	var dest, externalRoot string
+	var externalAvailable bool
+	err := s.Store.DB.QueryRowContext(r.Context(), `SELECT (m.onboard AND NOT m.missing),COALESCE(m.archive_recorder_id,''),COALESCE(e.root,''),COALESCE(e.available,0)
+ FROM mobile_segments m LEFT JOIN mobile_external_archives e ON e.camera_id=m.camera_id AND e.id=m.id WHERE m.camera_id=? AND m.name=? AND m.low=?`, id, name, low).Scan(&onboard, &dest, &externalRoot, &externalAvailable)
+	rid, _ := s.mobileSourceExternal(cam, onboard, dest, externalRoot, externalAvailable)
 	if err != nil || rid == "" {
 		writeError(w, 404, "recording unavailable")
 		return
+	}
+	if externalRoot != "" && rid == store.LocalRecorderID {
+		if s.serveExternalArchive(w, r, cam.ID, name) { return }
+		// An independently managed source can disappear between requests.
+		// Fall back to a known onboard copy, never to an unrelated local file.
+		rid, _ = s.mobileSource(cam, onboard, "")
+		if rid == "" { writeError(w, 404, "recording unavailable"); return }
 	}
 	if rid == cam.RecorderID {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -139,7 +159,7 @@ func (s *Server) mobileVideo(w http.ResponseWriter, r *http.Request, cam *store.
 }
 
 func (s *Server) mobileRecordings(ctx context.Context, cam *store.Camera) ([]segment, error) {
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT name,start_ns,duration_ns,size,(onboard AND NOT missing),COALESCE(archive_recorder_id,'') FROM mobile_segments WHERE camera_id=? AND low=0 ORDER BY start_ns DESC,id`, cam.ID)
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT m.name,m.start_ns,m.duration_ns,m.size,(m.onboard AND NOT m.missing),COALESCE(m.archive_recorder_id,''),COALESCE(e.root,''),COALESCE(e.available,0) FROM mobile_segments m LEFT JOIN mobile_external_archives e ON e.camera_id=m.camera_id AND e.id=m.id WHERE m.camera_id=? AND m.low=0 ORDER BY m.start_ns DESC,m.id`, cam.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +169,12 @@ func (s *Server) mobileRecordings(ctx context.Context, cam *store.Camera) ([]seg
 		var g segment
 		var start, dur int64
 		var onboard bool
-		var archive string
-		if err := rows.Scan(&g.Name, &start, &dur, &g.Size, &onboard, &archive); err != nil {
+		var archive, externalRoot string
+		var externalAvailable bool
+		if err := rows.Scan(&g.Name, &start, &dur, &g.Size, &onboard, &archive, &externalRoot, &externalAvailable); err != nil {
 			return nil, err
 		}
-		if rid, _ := s.mobileSource(cam, onboard, archive); rid == "" {
+		if rid, _ := s.mobileSourceExternal(cam, onboard, archive, externalRoot, externalAvailable); rid == "" {
 			continue
 		}
 		g.Start = time.Unix(0, start).Unix()

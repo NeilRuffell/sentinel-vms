@@ -35,6 +35,16 @@ func (s *Server) ArchiveMobile(ctx context.Context, device, camera, id string, o
 	if err != nil || json.Unmarshal(encoded, &m.Fragments) != nil {
 		return out, denied
 	}
+	// A historical in-place archive is never copied into the managed
+	// retention tree. Acknowledge only after re-verifying the local bytes.
+	var external bool
+	if err := s.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM mobile_external_archives WHERE camera_id=? AND id=?)", camera, id).Scan(&external); err != nil {
+		return out, denied
+	}
+	if external {
+		if dest != "local" || s.verifyExternalArchive(ctx, camera, m.Name) != nil { return out, denied }
+		return link.ArchiveProgress{Offset:m.Size, Committed:m.ID, Digest:m.Digest, Policy:cam.Mobile.Fingerprint()}, nil
+	}
 	part := link.ArchivePart{Camera: camera, Segment: m, Offset: offset, Data: data}
 	if err := s.command(ctx, dest, link.CmdMobileArchive, part, &out); err != nil {
 		return link.ArchiveProgress{}, denied

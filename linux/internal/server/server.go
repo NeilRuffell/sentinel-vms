@@ -42,6 +42,7 @@ const (
 type Server struct {
 	mobileUpload sync.Mutex
 	mobileCutMu  sync.Mutex
+	externalArchive *externalMobileArchive // configured once at startup
 
 	Store   *store.Store
 	WebFS   fs.FS // built dashboard (index.html + assets); nil in API-only dev runs

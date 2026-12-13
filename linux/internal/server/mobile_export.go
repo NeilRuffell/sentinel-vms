@@ -214,18 +214,19 @@ func (s *Server) mobileCutWith(ctx context.Context, cam *store.Camera, a link.Ex
 
 func (s *Server) mobileRangeSources(ctx context.Context, cam *store.Camera, from, to time.Time) (map[string]bool, error) {
 	sources := make(map[string]bool)
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT DISTINCT (onboard AND NOT missing),COALESCE(archive_recorder_id,'') FROM mobile_segments WHERE camera_id=? AND start_ns<? AND start_ns+duration_ns>?`, cam.ID, to.UnixNano(), from.UnixNano())
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT DISTINCT (m.onboard AND NOT m.missing),COALESCE(m.archive_recorder_id,''),COALESCE(e.root,''),COALESCE(e.available,0) FROM mobile_segments m LEFT JOIN mobile_external_archives e ON e.camera_id=m.camera_id AND e.id=m.id WHERE m.camera_id=? AND m.start_ns<? AND m.start_ns+m.duration_ns>?`, cam.ID, to.UnixNano(), from.UnixNano())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var onboard bool
-		var dest string
-		if err := rows.Scan(&onboard, &dest); err != nil {
+		var dest, externalRoot string
+		var externalAvailable bool
+		if err := rows.Scan(&onboard, &dest, &externalRoot, &externalAvailable); err != nil {
 			return nil, err
 		}
-		rid, _ := s.mobileSource(cam, onboard, dest)
+		rid, _ := s.mobileSourceExternal(cam, onboard, dest, externalRoot, externalAvailable)
 		sources[rid] = true
 		if rid == "" {
 			return nil, inputError{"requested mobile footage unavailable"}

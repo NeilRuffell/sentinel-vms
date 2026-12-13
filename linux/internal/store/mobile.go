@@ -33,7 +33,9 @@ func (s *Store) RegisterMobileSegment(ctx context.Context, device, camera string
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO mobile_segments(camera_id,id,start_ns,duration_ns,size,sha256,low,name,fragments)
  SELECT c.id,?,?,?,?,?,?,?,? FROM cameras c JOIN recording_servers r ON r.id=c.recorder_id
  WHERE c.id=? AND c.mobile_settings!='' AND r.id=? AND r.revoked_at=0 AND r.id!='local'
- ON CONFLICT(camera_id,id) DO UPDATE SET id=excluded.id
+ ON CONFLICT(camera_id,id) DO UPDATE SET id=excluded.id,
+ onboard=CASE WHEN mobile_segments.onboard=0 AND mobile_segments.missing=1 AND mobile_segments.revision=0 AND EXISTS(SELECT 1 FROM mobile_external_archives e WHERE e.camera_id=mobile_segments.camera_id AND e.id=mobile_segments.id) THEN 1 ELSE mobile_segments.onboard END,
+ missing=CASE WHEN mobile_segments.onboard=0 AND mobile_segments.missing=1 AND mobile_segments.revision=0 AND EXISTS(SELECT 1 FROM mobile_external_archives e WHERE e.camera_id=mobile_segments.camera_id AND e.id=mobile_segments.id) THEN 0 ELSE mobile_segments.missing END
  WHERE duration_ns=excluded.duration_ns AND size=excluded.size AND sha256=excluded.sha256 AND start_ns=excluded.start_ns AND low=excluded.low AND name=excluded.name AND fragments=excluded.fragments`, m.ID, m.StartNS, m.DurationNS, m.Size, m.Digest, m.Low, m.Name, fragments, camera, device)
 	if err != nil {
 		return err
