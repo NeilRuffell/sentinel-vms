@@ -375,3 +375,25 @@ func TestRealRecordings(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(keep, "snapshot.jpg"), jpg, 0o644)
 	}
 }
+
+func TestMobilePlanShorterPieces(t *testing.T) {
+	l, dir := lib(t)
+	writeSeg(t, dir, t0, segmentFile(60, 1, 0))
+	from, to := t0, t0.Add(time.Minute)
+	files, err := l.Files("CAM", from, to)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files %v %d", err, len(files))
+	}
+	normal, mobile := BuildPlan(files, from, to), BuildMobilePlan(files, from, to)
+	if len(normal.Runs) != 1 || len(mobile.Runs) != 1 || len(normal.Spans) != 1 || len(mobile.Spans) != 1 {
+		t.Fatal("expected one run and span")
+	}
+	if len(mobile.Runs[0].Pieces) <= len(normal.Runs[0].Pieces) || mobile.Spans[0] != normal.Spans[0] {
+		t.Fatalf("mobile piece count or time mapping changed incorrectly")
+	}
+	for _, pc := range mobile.Runs[0].Pieces {
+		if !files[0].Index.Fragments[pc.First].Key || pc.Dur != time.Second {
+			t.Fatalf("invalid mobile piece %+v", pc)
+		}
+	}
+}

@@ -213,9 +213,10 @@ export default function Playback({ clock, layout, selected, onSelect, onAssign, 
         const p = players.current.get(c.id);
         if (!p || p.video.seeking || (p.video.paused && !p.video.ended) || (p.video.readyState < 3 && !p.video.ended)) continue;
         const observed = wallAt(spansOf(c.id), p.recorderId, p.video.currentTime, c.recorderId);
-        if (clock.follow(observed)) break;
-        if (pos !== null && observed !== null && observed > pos + 1500 &&
-            !list.some(other => spansOf(other.id).some(span => span.start < observed && span.end > pos + 1500))) {
+        const tolerance = Math.max(1500, clock.rate * 500);
+        if (clock.follow(observed, tolerance)) break;
+        if (pos !== null && observed !== null && observed > pos + tolerance &&
+            !list.some(other => spansOf(other.id).some(span => span.start < observed && span.end > pos + tolerance))) {
           clock.seek(observed);
           break;
         }
