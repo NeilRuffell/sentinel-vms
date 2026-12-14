@@ -2,8 +2,12 @@ package link
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"sentinel-linux/internal/playback"
 )
@@ -28,6 +32,20 @@ type MobileSegment struct {
 
 func (m MobileSegment) Identity(camera string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("mobile/v1/%s/%d/%t/%s", camera, m.StartNS, m.Low, m.Digest))))
+}
+
+// Validate checks immutable recording metadata at every ingestion boundary.
+// Authorization, storage ownership and publication remain the caller's responsibility.
+func (m MobileSegment) Validate(camera string, now time.Time) error {
+	digest, err := hex.DecodeString(m.Digest)
+	if err != nil || len(digest) != 32 || m.Digest != hex.EncodeToString(digest) || m.ID != m.Identity(camera) || m.Size <= 0 || m.Size > 32<<30 || m.StartNS <= 0 || m.StartNS > now.Add(24*time.Hour).UnixNano() || m.DurationNS <= 0 || m.DurationNS > int64(24*time.Hour) {
+		return errors.New("invalid mobile recording metadata")
+	}
+	start, ok := playback.ParseName(m.Name, time.UTC)
+	if !ok || !strings.HasSuffix(m.Name, "Z.mp4") || start.UnixNano() != m.StartNS || !playback.ValidInventoryIndex(m.Fragments, m.Size, time.Duration(m.DurationNS)) {
+		return errors.New("invalid mobile index")
+	}
+	return nil
 }
 
 const CmdMobileArchive = "mobile.archive"

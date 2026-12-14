@@ -2,14 +2,11 @@ package store
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"sentinel-linux/internal/link"
-	"sentinel-linux/internal/playback"
 )
 
 type MobileSettings = link.MobileSettings
@@ -18,13 +15,8 @@ type MobileSettings = link.MobileSettings
 // assigned, non-revoked recording server. Never take an archive state from
 // a device's own assertion.
 func (s *Store) RegisterMobileSegment(ctx context.Context, device, camera string, m link.MobileSegment) error {
-	digest, err := hex.DecodeString(m.Digest)
-	if err != nil || len(digest) != 32 || m.Digest != hex.EncodeToString(digest) || m.ID != m.Identity(camera) || m.Size <= 0 || m.Size > 32<<30 || m.StartNS <= 0 || m.StartNS > time.Now().Add(24*time.Hour).UnixNano() || m.DurationNS <= 0 || m.DurationNS > int64(24*time.Hour) {
-		return errors.New("invalid mobile recording metadata")
-	}
-	start, ok := playback.ParseName(m.Name, time.UTC)
-	if !ok || !strings.HasSuffix(m.Name, "Z.mp4") || start.UnixNano() != m.StartNS || !playback.ValidInventoryIndex(m.Fragments, m.Size, time.Duration(m.DurationNS)) {
-		return errors.New("invalid mobile index")
+	if err := m.Validate(camera, time.Now()); err != nil {
+		return err
 	}
 	fragments, err := json.Marshal(m.Fragments)
 	if err != nil {

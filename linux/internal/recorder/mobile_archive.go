@@ -101,6 +101,10 @@ func (r *Recorder) archivePart(ctx context.Context, a link.ArchivePart) (link.Ar
 	if progress.Offset != m.Size {
 		return progress, errors.New("conflicting size")
 	}
+	// Use the same immutable metadata contract as device registration and import.
+	if err := m.Validate(a.Camera, time.Now()); err != nil {
+		return progress, err
+	}
 	hash := sha256.New()
 	ix, err := playback.ReadIndex(f, m.Size)
 	if err != nil || !ix.Complete(m.Size) || int64(ix.Duration()) != m.DurationNS || !slices.Equal(ix.Fragments, m.Fragments) {
