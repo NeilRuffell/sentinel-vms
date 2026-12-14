@@ -51,6 +51,7 @@ export function usePlaybackEngine(ids: string[], selectedId: string | null) {
   const [plays, setPlaysState] = useState<Record<string, PlayWindow>>({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [loadingIds, setLoadingIds] = useState<string[]>([]);
 
   const modeRef = useRef(mode);
   const wallRef = useRef<number | null>(null);
@@ -142,6 +143,7 @@ export function usePlaybackEngine(ids: string[], selectedId: string | null) {
   // ---- mode switching -------------------------------------------------------
   const goLive = useCallback(() => {
     seekToken.current++;
+    setLoadingIds([]);
     setPlaying(false);
     setMode("live");
     setWall(null);
@@ -199,10 +201,11 @@ export function usePlaybackEngine(ids: string[], selectedId: string | null) {
         if (cur && !needsNextWindow(cur, t, nowMs)) spansAt[id] = cur.spans;
         else need.push(id);
       }
+      // Report metadata requests on the affected camera tiles, not in a
+      // page-level banner that shifts the player. Each seek supersedes the last.
+      setLoadingIds(need);
+      setNotice("");
       if (need.length) {
-        // A server that has just started can be slow to answer: say so, rather
-        // than look like the click did nothing.
-        setNotice("Loading recordings…");
         const w = playWindowAround(t, nowMs);
         try {
           const list = await Promise.all(need.map((id) => api.timeline(id, Math.round(w.from), Math.round(w.to)).then((tl) => [id, tl] as const)));
@@ -213,12 +216,14 @@ export function usePlaybackEngine(ids: string[], selectedId: string | null) {
           }
         } catch (e) {
           if (token === seekToken.current) {
+            setLoadingIds([]);
             setNotice("");
             setError((e as Error).message);
           }
           return;
         }
       }
+      setLoadingIds([]);
       if (opts.orLive && ids.every((id) => !spansAt[id]?.length)) {
         setNotice("No recent recordings, so you are watching live.");
         return;
@@ -374,6 +379,7 @@ export function usePlaybackEngine(ids: string[], selectedId: string | null) {
     markers,
     error,
     notice,
+    loadingIds,
     setRate,
     setSound,
     setPlaying,

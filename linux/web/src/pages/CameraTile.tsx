@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import type { Camera } from "../api";
+import { RecordingLoading } from "../viewer/RecordingLoading";
 import { v2 } from "../admin/client";
 import PTZOverlay from "../shared/PTZOverlay";
 import { PhoneTileBadge } from "../shared/PhoneTileBadge";
@@ -14,6 +15,7 @@ import { tilePtz, usePtzState } from "./livePtz";
  */
 export function CameraTile({
   camera,
+  loadingRecordings = false,
   focused,
   onToggle,
   transport,
@@ -23,6 +25,7 @@ export function CameraTile({
   onPtz,
 }: {
   camera: Camera;
+  loadingRecordings?: boolean;
   focused: boolean;
   onToggle: () => void;
   transport: Transport;
@@ -55,9 +58,10 @@ export function CameraTile({
         </div>
       )}
       <div className="overlay">
-        <div className="grow">
+        <div className="grow recording-loading-anchor">
           <div className="name">{camera.name}</div>
           {camera.location && <div className="loc">{camera.location}</div>}
+          <RecordingLoading active={loadingRecordings} />
         </div>
         {isPhone(camera) && <PhoneTileBadge />}
         {ptz.badge && (

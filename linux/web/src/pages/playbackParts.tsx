@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
+import { RecordingLoading } from "../viewer/RecordingLoading";
 import { api, formatBytes, type Camera, type ClipExport, type Evidence, type Timeline } from "../api";
 import { fmtDuration, recordedBetween } from "../playback";
 import { Reconnector } from "./reconnect";
@@ -25,6 +26,7 @@ function parseTimeInput(day: number, v: string): number | null {
 
 export function PlaybackTile({
   camera,
+  loadingRecordings = false,
   url,
   loading,
   gap,
@@ -33,6 +35,7 @@ export function PlaybackTile({
   onVideo,
 }: {
   camera: Camera;
+  loadingRecordings?: boolean;
   url: string;
   loading: boolean;
   gap: boolean;
@@ -129,9 +132,10 @@ export function PlaybackTile({
     <div className="tile pb-tile">
       <video ref={ref} muted={muted} playsInline />
       <div className="overlay">
-        <div className="grow">
+        <div className="grow recording-loading-anchor">
           <div className="name">{camera.name}</div>
           {camera.location && <div className="loc">{camera.location}</div>}
+          <RecordingLoading active={loadingRecordings} />
         </div>
       </div>
       {(loading || !url || gap || failed || reconnecting || buffering) && (

@@ -170,7 +170,7 @@ export default function LivePage({ user }: { user: User }) {
     if (engine.live) {
       // PTZ controls: always in the focus view; in the grid on the tile the user clicked.
       const ptzOpen = expanded || clicked === c.id;
-      return cell(<CameraTile camera={c} focused={expanded} onToggle={onToggle} transport={transport} webrtcEnabled={webrtcEnabled} canPtz={ptzRight} ptzOpen={ptzOpen} onPtz={() => setClicked(c.id)} />);
+      return cell(<CameraTile camera={c} loadingRecordings={engine.loadingIds.includes(c.id)} focused={expanded} onToggle={onToggle} transport={transport} webrtcEnabled={webrtcEnabled} canPtz={ptzRight} ptzOpen={ptzOpen} onPtz={() => setClicked(c.id)} />);
     }
     if (index >= MAX_SYNC) {
       return cell(
@@ -189,6 +189,7 @@ export default function LivePage({ user }: { user: User }) {
       <div className="vw-slot" onDoubleClick={onToggle}>
         <PlaybackTile
           camera={c}
+          loadingRecordings={engine.loadingIds.includes(c.id)}
           url={engine.playUrl(c.id)}
           loading={!engine.plays[c.id] && !engine.timelines[c.id]}
           gap={engine.gapFor(c.id)}
