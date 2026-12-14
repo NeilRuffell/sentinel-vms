@@ -80,6 +80,7 @@ export default function PlaybackTimeline({
   const head = drag ?? playhead;
 
   return (
+    <>
     <div
       className="tl"
       ref={ref}
@@ -122,7 +123,6 @@ export default function PlaybackTimeline({
             ))}
         </div>
       ))}
-      <SourceLegend spans={lanes.flatMap(l => [...l.spans, ...l.pending])} />
       {lanes.some((l) => l.spans.some((s) => s.quality === "low")) && (
         <div className="tl-legend" aria-label="Legend">
           <i className="tl-key" /> Full-res <i className="tl-key low" /> Low-res
@@ -143,5 +143,7 @@ export default function PlaybackTimeline({
         </div>
       )}
     </div>
+    <SourceLegend spans={lanes.flatMap(l => [...l.spans, ...l.pending])} />
+    </>
   );
 }

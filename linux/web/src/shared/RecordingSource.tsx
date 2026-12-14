@@ -16,7 +16,12 @@ export function sourceLabel(s: Band) {
 
 export function SourceLegend({ spans }: { spans: Band[] }) {
   const locations = new Set(spans.map(s => s.location));
-  return <>{Array.from(locations, key => key && <span className="tl-legend" key={key}>
-    {key === "unavailable" ? "▧" : key === "onboard" ? "◉" : "▣"} {labels[key]}
-  </span>)}</>;
+  const visible = (["onboard", "archive", "both", "unavailable"] as const).filter(key => locations.has(key));
+  if (!visible.length) return null;
+  return <span className="recording-source-legend" role="group" aria-label="Recording location">
+    {visible.map(key => <span className="recording-source-item" key={key}>
+      <i className="recording-source-swatch" data-location={key} aria-hidden="true" />
+      {labels[key]}
+    </span>)}
+  </span>;
 }

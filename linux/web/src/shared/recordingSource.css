@@ -1,8 +1,48 @@
-:is(.tl-band, .tl-span)[data-location="onboard"] {
-  box-shadow: inset 0 -2px #45e4e1;
-  border-top: 2px dotted #45e4e1;
+/* The same source markings are used by both timeline implementations
+   and their legend swatches. No location styling on ordinary cameras. */
+:is(.tl-band, .tl-span, .recording-source-swatch)[data-location="onboard"] {
+  background: #facc15;
 }
-:is(.tl-band, .tl-span).pending[data-location="unavailable"] {
+:is(.tl-band, .tl-span, .recording-source-swatch)[data-location="archive"] {
+  background: #3b82f6;
+}
+:is(.tl-band, .tl-span, .recording-source-swatch)[data-location="both"] {
+  background: linear-gradient(to bottom, #3b82f6 0 50%, #facc15 50% 100%);
+}
+:is(.tl-band, .tl-span, .recording-source-swatch)[data-location="unavailable"] {
   background: repeating-linear-gradient(135deg, #916735 0 3px, #ffe2a5 3px 5px);
   opacity: 1;
+}
+:is(.tl-band, .tl-span)[data-location]:not(.low) {
+  opacity: 1;
+}
+.recording-source-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.recording-source-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.recording-source-swatch {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 10px;
+  border-radius: 2px;
+}
+.tl-left:has(.recording-source-legend) {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+/* The day view's legend is outside the interactive ruler. */
+.tl + .recording-source-legend {
+  display: flex;
+  margin-top: 4px;
 }
