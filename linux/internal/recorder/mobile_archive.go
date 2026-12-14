@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -137,7 +136,7 @@ func (r *Recorder) archivePart(ctx context.Context, a link.ArchivePart) (link.Ar
 		return progress, err
 	}
 	_ = root.Remove(tmp)
-	if _, err := r.store.DB.ExecContext(ctx, `INSERT INTO mobile_archives(id,camera,name,committed) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING`, m.ID, a.Camera, m.Name, time.Now().Unix()); err != nil {
+	if err := r.store.recordArchivePublication(ctx, a.Camera, m, time.Now()); err != nil {
 		return progress, err
 	}
 	progress.Committed = m.ID
@@ -145,70 +144,3 @@ func (r *Recorder) archivePart(ctx context.Context, a link.ArchivePart) (link.Ar
 	return progress, nil
 }
 
-// expireArchives only touches published server copies recorded in this
-// recorder's journal. Age runs from verified publication, so importing an
-// old backlog cannot immediately expire it. The tombstone prevents replay.
-func (r *Recorder) expireArchives(cutoff time.Time) int {
-	if !r.archiveMu.TryLock() {
-		return 0
-	}
-	defer r.archiveMu.Unlock()
-	ctx := r.ctx()
-	rows, err := r.store.DB.QueryContext(ctx, `SELECT id,camera,name FROM mobile_archives WHERE expired=0 AND committed<? ORDER BY committed LIMIT 128`, cutoff.Unix())
-	if err != nil {
-		return 0
-	}
-	type entry struct{ id, cam, name string }
-	var pending []entry
-	for rows.Next() {
-		var p entry
-		if rows.Scan(&p.id, &p.cam, &p.name) == nil {
-			pending = append(pending, p)
-		}
-	}
-	rows.Close()
-	if len(pending) == 0 {
-		return 0
-	}
-	root, err := os.OpenRoot(r.recordingsRoot())
-	if err != nil {
-		return 0
-	}
-	defer root.Close()
-	count := 0
-	for _, p := range pending {
-		if _, ok := playback.ParseName(p.name, time.UTC); !ok || !cameraIDPattern.MatchString(p.cam) || !strings.HasSuffix(p.name, "Z.mp4") {
-			continue
-		}
-		if d, err := root.Lstat(p.cam); err != nil || !d.IsDir() {
-			continue
-		}
-		if err := root.Remove(filepath.Join(p.cam, p.name)); err != nil && !os.IsNotExist(err) {
-			continue
-		}
-		playback.RemoveSidecar(filepath.Join(r.recordingsRoot(), p.cam, p.name))
-		msg := link.Event{Type: link.EventArchiveExpired, ID: "mobile:expired:" + p.id, ServerID: r.ServerID, CameraID: p.cam, Time: time.Now().UnixMilli(), Mobile: &link.MobileSegment{ID: p.id}}
-		body, err := json.Marshal(msg)
-		if err != nil {
-			continue
-		}
-		tx, err := r.store.DB.BeginTx(ctx, nil)
-		if err != nil {
-			continue
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE mobile_archives SET expired=1 WHERE id=?", p.id); err == nil {
-			_, err = tx.ExecContext(ctx, "INSERT INTO outbox(id,created_at,body) VALUES(?,?,?)", msg.ID, time.Now().Unix(), string(body))
-		}
-		if err != nil {
-			tx.Rollback()
-			continue
-		}
-		if tx.Commit() == nil {
-			count++
-		}
-	}
-	if count > 0 {
-		r.flushSoon()
-	}
-	return count
-}

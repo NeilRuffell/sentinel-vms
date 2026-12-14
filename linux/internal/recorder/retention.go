@@ -111,8 +111,14 @@ func (r *Recorder) sweepOnce() sweepResult {
 			}
 		}
 	}
-	if r.store != nil && (r.Media == nil || !r.Media.Onboard) && d.DefaultRetentionDays > 0 {
-		res.Expired += r.expireArchives(now.Add(-time.Duration(d.DefaultRetentionDays) * 24 * time.Hour))
+	if r.store != nil && (r.Media == nil || !r.Media.Onboard) {
+		var cutoff time.Time
+		if d.DefaultRetentionDays > 0 {
+			cutoff = now.Add(-time.Duration(d.DefaultRetentionDays) * 24 * time.Hour)
+		}
+		// Pending, already-authorized removals must finish even if age
+		// retention has since been disabled.
+		res.Expired += r.expireArchives(cutoff)
 	}
 	if d.MinFreePercent > 0 {
 		res.ForSpace = r.freeSpace(root, float64(d.MinFreePercent), now)
@@ -173,6 +179,7 @@ type spaceCandidate struct {
 	path  string
 	start time.Time
 	tier  int // 0 low-res, 1 buffer, 2 full-res: deleted in this order
+	archive *archiveJournalEntry // journal-owned mobile copy, never an external import
 }
 
 // freeSpace deletes the oldest footage while free space on root's disk is
@@ -222,6 +229,10 @@ func (r *Recorder) freeSpace(root string, minPct float64, now time.Time) int {
 		return func(seg bufferSegment) bool { return overlapsAny(seg, windows) }
 	})
 	tierDirs(root, 2, "", nil)
+	// Native mobile publications are full-resolution recordings, but their
+	// UTC names intentionally do not match listDirSegments. Enumerate only
+	// verified journal entries, not the independently indexed archive.
+	cands = append(cands, r.archiveSpaceCandidates(root, now)...)
 	sort.SliceStable(cands, func(i, j int) bool {
 		if cands[i].tier != cands[j].tier {
 			return cands[i].tier < cands[j].tier
@@ -230,10 +241,16 @@ func (r *Recorder) freeSpace(root string, minPct float64, now time.Time) int {
 	})
 	n := 0
 	for _, c := range cands {
-		if err := os.Remove(c.path); err != nil {
-			continue
+		if c.archive != nil {
+			if !r.removeArchiveForSpace(root, *c.archive) {
+				continue
+			}
+		} else {
+			if err := os.Remove(c.path); err != nil {
+				continue
+			}
+			playback.RemoveSidecar(c.path)
 		}
-		playback.RemoveSidecar(c.path)
 		n++
 		if pct, _, ok = stat(root); !ok || pct >= minPct {
 			break

@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_time ON events(created_at);
 CREATE TABLE IF NOT EXISTS mobile_archives (
  id TEXT PRIMARY KEY,camera TEXT NOT NULL,name TEXT NOT NULL,committed INTEGER NOT NULL,
- expired INTEGER NOT NULL DEFAULT 0, UNIQUE(camera,name)
+ expired INTEGER NOT NULL DEFAULT 0, delete_pending INTEGER NOT NULL DEFAULT 0, UNIQUE(camera,name)
 );
 CREATE TABLE IF NOT EXISTS onboard_revisions (camera TEXT PRIMARY KEY, revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS onboard_files (
@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS outbox (
 func NewStore(db *sql.DB) (*Store, error) {
 	if _, err := db.Exec(storeSchema + auditSchema + keepWindowsSchema); err != nil { // keep_windows: recordctl.go
 		return nil, fmt.Errorf("recorder store: %w", err)
+	}
+	if err := ensureArchiveDeletionColumn(db); err != nil {
+		return nil, fmt.Errorf("recorder archive journal: %w", err)
 	}
 	return &Store{DB: db}, nil
 }
