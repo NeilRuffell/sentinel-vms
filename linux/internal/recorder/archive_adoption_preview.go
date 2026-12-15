@@ -49,8 +49,7 @@ type archiveAdoptionEntry struct {
 	available, expired, collision bool
 }
 
-// PreviewArchiveAdoption uses a read-only DB connection, never OpenStore
-// or NewStore (which migrate schemas). It starts no recorder or services.
+// Validate the same path boundaries before previewing or adopting.
 func archiveAdoptionDBPath(dataDir, camera, base string)(string,error){
 	if !cameraIDPattern.MatchString(camera) || !filepath.IsAbs(base) || filepath.Clean(base)!=base || base=="/" {
 		return "",errors.New("invalid camera or archive root")
@@ -67,6 +66,7 @@ func archiveAdoptionDBPath(dataDir, camera, base string)(string,error){
 	return filepath.Join(data,"sentinel.db"),nil
 }
 
+// PreviewArchiveAdoption uses a read-only DB connection and starts no services.
 func PreviewArchiveAdoption(ctx context.Context, dataDir, camera, base string) (ArchiveAdoptionReport,error) {
 	var report ArchiveAdoptionReport
 	path,err:=archiveAdoptionDBPath(dataDir,camera,base)

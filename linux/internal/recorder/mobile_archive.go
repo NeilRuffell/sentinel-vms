@@ -33,8 +33,8 @@ func (r *Recorder) archivePart(ctx context.Context, a link.ArchivePart) (link.Ar
 		return progress, errors.New("archive database unavailable")
 	}
 	var expired bool
-	if err := r.store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mobile_archives WHERE id=? AND expired=1)`, m.ID).Scan(&expired); err != nil || expired {
-		return progress, errors.New("archive expired or unavailable")
+	if err := r.store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mobile_archives WHERE id=? AND (expired=1 OR managed=0))`, m.ID).Scan(&expired); err != nil || expired {
+		return progress, errors.New("archive expired, externally adopted, or unavailable")
 	}
 	base := r.recordingsRoot()
 	if err := os.MkdirAll(base, 0700); err != nil {
