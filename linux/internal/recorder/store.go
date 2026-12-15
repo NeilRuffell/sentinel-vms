@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_time ON events(created_at);
 CREATE TABLE IF NOT EXISTS mobile_archives (
  id TEXT PRIMARY KEY,camera TEXT NOT NULL,name TEXT NOT NULL,committed INTEGER NOT NULL,
- expired INTEGER NOT NULL DEFAULT 0, delete_pending INTEGER NOT NULL DEFAULT 0, UNIQUE(camera,name)
+ expired INTEGER NOT NULL DEFAULT 0, delete_pending INTEGER NOT NULL DEFAULT 0, managed INTEGER NOT NULL DEFAULT 1, UNIQUE(camera,name)
 );
 CREATE TABLE IF NOT EXISTS onboard_revisions (camera TEXT PRIMARY KEY, revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS onboard_files (

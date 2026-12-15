@@ -26,7 +26,7 @@ func ensureArchiveDeletionColumn(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	found := false
+	found := map[string]bool{}
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, typ string
@@ -35,22 +35,27 @@ func ensureArchiveDeletionColumn(db *sql.DB) error {
 			rows.Close()
 			return err
 		}
-		found = found || name == "delete_pending"
+		found[name] = true
 	}
 	err = rows.Err()
 	rows.Close()
-	if err != nil || found {
-		return err
+	if err != nil { return err }
+	for _, column := range []struct{name, definition string}{
+		{"delete_pending", "INTEGER NOT NULL DEFAULT 0"},
+		{"managed", "INTEGER NOT NULL DEFAULT 1"},
+	} {
+		if !found[column.name] {
+			if _, err := db.Exec("ALTER TABLE mobile_archives ADD COLUMN "+column.name+" "+column.definition); err != nil { return err }
+		}
 	}
-	_, err = db.Exec("ALTER TABLE mobile_archives ADD COLUMN delete_pending INTEGER NOT NULL DEFAULT 0")
-	return err
+	return nil
 }
 
 // The publication journal is the ownership boundary: a successful retry
 // preserves the original commit date; a tombstone or name collision is refused.
 func (s *Store) recordArchivePublication(ctx context.Context, camera string, m link.MobileSegment, now time.Time) error {
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO mobile_archives(id,camera,name,committed) VALUES(?,?,?,?)
- ON CONFLICT(id) DO UPDATE SET id=excluded.id WHERE mobile_archives.camera=excluded.camera AND mobile_archives.name=excluded.name AND mobile_archives.expired=0`,
+ ON CONFLICT(id) DO UPDATE SET id=excluded.id WHERE mobile_archives.camera=excluded.camera AND mobile_archives.name=excluded.name AND mobile_archives.expired=0 AND mobile_archives.managed=1`,
 		m.ID, camera, m.Name, now.Unix())
 	if err != nil {
 		return err
@@ -97,7 +102,7 @@ func (r *Recorder) expireArchives(cutoff time.Time) int {
 	defer r.archiveMu.Unlock()
 	ctx := r.ctx()
 	entries, err := r.store.archiveEntries(ctx, `SELECT id,camera,name,delete_pending FROM mobile_archives
- WHERE delete_pending=1 OR (expired=0 AND committed<?) ORDER BY delete_pending DESC,committed LIMIT 128`, cutoff.Unix())
+ WHERE managed=1 AND (delete_pending=1 OR (expired=0 AND committed<?)) ORDER BY delete_pending DESC,committed LIMIT 128`, cutoff.Unix())
 	if err != nil || len(entries) == 0 {
 		return 0
 	}
@@ -120,7 +125,7 @@ func (r *Recorder) archiveSpaceCandidates(base string, now time.Time) []spaceCan
 	if r.store == nil || r.Media != nil && r.Media.Onboard {
 		return nil
 	}
-	entries, err := r.store.archiveEntries(r.ctx(), `SELECT id,camera,name,delete_pending FROM mobile_archives WHERE expired=0`)
+	entries, err := r.store.archiveEntries(r.ctx(), `SELECT id,camera,name,delete_pending FROM mobile_archives WHERE expired=0 AND managed=1`)
 	if err != nil {
 		return nil
 	}
@@ -188,7 +193,7 @@ func (r *Recorder) removeJournalArchive(base string, p archiveJournalEntry, pres
 		return false
 	}
 	var expired, pending bool
-	if err := r.store.DB.QueryRowContext(ctx, `SELECT expired,delete_pending FROM mobile_archives WHERE id=? AND camera=? AND name=?`,p.id,p.camera,p.name).Scan(&expired,&pending); err != nil || expired && !pending {
+	if err := r.store.DB.QueryRowContext(ctx, `SELECT expired,delete_pending FROM mobile_archives WHERE id=? AND camera=? AND name=? AND managed=1`,p.id,p.camera,p.name).Scan(&expired,&pending); err != nil || expired && !pending {
 		return false
 	}
 	root, err := os.OpenRoot(base)
@@ -239,7 +244,7 @@ func (r *Recorder) removeJournalArchive(base string, p archiveJournalEntry, pres
 		}
 	}
 	if !pending {
-		res, err := r.store.DB.ExecContext(ctx,`UPDATE mobile_archives SET expired=1,delete_pending=1 WHERE id=? AND camera=? AND name=? AND expired=0`,p.id,p.camera,p.name)
+		res, err := r.store.DB.ExecContext(ctx,`UPDATE mobile_archives SET expired=1,delete_pending=1 WHERE id=? AND camera=? AND name=? AND expired=0 AND managed=1`,p.id,p.camera,p.name)
 		if err != nil {
 			return false
 		}
@@ -267,7 +272,7 @@ func (r *Recorder) removeJournalArchive(base string, p archiveJournalEntry, pres
 		return false
 	}
 	defer tx.Rollback()
-	if _,err = tx.ExecContext(ctx,`UPDATE mobile_archives SET delete_pending=0 WHERE id=? AND expired=1 AND delete_pending=1`,p.id); err!=nil {
+	if _,err = tx.ExecContext(ctx,`UPDATE mobile_archives SET delete_pending=0 WHERE id=? AND expired=1 AND delete_pending=1 AND managed=1`,p.id); err!=nil {
 		return false
 	}
 	if _,err = tx.ExecContext(ctx,`INSERT INTO outbox(id,created_at,body) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING`,msg.ID,time.Now().Unix(),string(body)); err!=nil {

@@ -73,18 +73,28 @@ func PreviewArchiveAdoption(ctx context.Context, dataDir, camera, base string) (
 	db,err:=sql.Open("sqlite",uri.String())
 	if err!=nil{return report,err}
 	defer db.Close()
-	return previewArchiveAdoption(ctx,db,camera,base)
+	return previewArchiveAdoption(ctx,db,camera,base,nil)
 }
 
-func previewArchiveAdoption(ctx context.Context, db *sql.DB, camera, base string) (ArchiveAdoptionReport,error) {
+func previewArchiveAdoption(ctx context.Context, db *sql.DB, camera, base string, accept func(archiveAdoptionEntry) error) (ArchiveAdoptionReport,error) {
 	report:=ArchiveAdoptionReport{Camera:camera,Root:base}
 	var mobile bool
 	if err:=db.QueryRowContext(ctx,`SELECT EXISTS(SELECT 1 FROM cameras WHERE id=? AND mobile_settings!='')`,camera).Scan(&mobile);err!=nil{return report,err}
 	if !mobile{return report,errors.New("camera is not an existing mobile camera")}
-	rows,err:=db.QueryContext(ctx,`SELECT m.id,m.name,e.relative_path,m.sha256,COALESCE(m.archive_recorder_id,''),m.start_ns,m.duration_ns,m.size,e.mtime_ns,e.available,m.expired,
- EXISTS(SELECT 1 FROM mobile_archives j WHERE j.id=m.id OR (j.camera=m.camera_id AND j.name=m.name))
+	// Old installations have no managed flag. A read-only preview must not migrate them.
+	journalFilter:=""
+	cols,err:=db.QueryContext(ctx,"PRAGMA table_info(mobile_archives)")
+	if err!=nil{return report,err}
+	for cols.Next(){
+		var cid,nn,pk int;var name,typ string;var dflt any
+		if err=cols.Scan(&cid,&name,&typ,&nn,&dflt,&pk);err!=nil{cols.Close();return report,err}
+		if name=="managed"{journalFilter=" AND j.managed=1"}
+	}
+	err=cols.Err();cols.Close();if err!=nil{return report,err}
+	rows,err:=db.QueryContext(ctx,fmt.Sprintf(`SELECT m.id,m.name,e.relative_path,m.sha256,COALESCE(m.archive_recorder_id,''),m.start_ns,m.duration_ns,m.size,e.mtime_ns,e.available,m.expired,
+ EXISTS(SELECT 1 FROM mobile_archives j WHERE (j.id=m.id OR (j.camera=m.camera_id AND j.name=m.name))%s)
  FROM mobile_external_archives e JOIN mobile_segments m ON m.camera_id=e.camera_id AND m.id=e.id
- WHERE e.camera_id=? AND e.root=? ORDER BY m.start_ns,m.id LIMIT 50001`,camera,base)
+ WHERE e.camera_id=? AND e.root=? ORDER BY m.start_ns,m.id LIMIT 50001`,journalFilter),camera,base)
 	if err!=nil{return report,err}
 	entries:=map[string]archiveAdoptionEntry{}
 	for rows.Next(){
@@ -155,6 +165,9 @@ func previewArchiveAdoption(ctx context.Context, db *sql.DB, camera, base string
 		m:=link.MobileSegment{Name:name,ID:p.id,StartNS:p.start,DurationNS:p.duration,Size:p.size,Digest:digest,Fragments:ix.Fragments}
 		if m.Validate(camera,time.Now())!=nil{
 			report.Rejected++;example(rel,"invalid recording metadata");return nil
+		}
+		if accept!=nil {
+			if err:=accept(p);err!=nil { report.Conflicts++;example(rel,"archive journal refused: "+err.Error());return nil }
 		}
 		report.Verified++
 		report.VerifiedBytes+=p.size
