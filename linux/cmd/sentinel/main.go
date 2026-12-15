@@ -105,7 +105,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if !report.Ready {
+		if *archiveApply {
+			// Explicit partial adoption may finish while unrelated media
+			// remain excluded. Report the exceptions in JSON, not as a
+			// failed write of otherwise authenticated recordings.
+			if !report.PartialReady || report.Journaled == 0 { os.Exit(2) }
+		} else if !report.Ready {
 			os.Exit(2)
 		}
 		return

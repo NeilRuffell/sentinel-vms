@@ -43,8 +43,8 @@ func TestArchiveJournalUpgrade(t *testing.T) {
 	for range 2 {
 		if _,err=NewStore(db);err!=nil {t.Fatal(err)}
 	}
-	var expired,pending int
-	if err=db.QueryRow("SELECT expired,delete_pending FROM mobile_archives WHERE id='id'").Scan(&expired,&pending);err!=nil || expired!=1 || pending!=0 {t.Fatal(expired,pending,err)}
+	var expired,pending,managed int
+	if err=db.QueryRow("SELECT expired,delete_pending,managed FROM mobile_archives WHERE id='id'").Scan(&expired,&pending,&managed);err!=nil || expired!=1 || pending!=0 || managed!=1 {t.Fatal(expired,pending,managed,err)}
 }
 
 func TestArchiveJournalRecoversPendingRemoval(t *testing.T) {
