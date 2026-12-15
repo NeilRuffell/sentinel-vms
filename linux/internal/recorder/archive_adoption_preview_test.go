@@ -46,22 +46,22 @@ func TestArchiveAdoptionPreview(t *testing.T) {
 		if err!=nil{t.Fatal(err)}
 		return r
 	}
-	if r:=preview();!r.Ready || r.Verified!=1 || r.VerifiedBytes!=int64(len(data)){t.Fatal(r)}
+	if r:=preview();!r.Ready || !r.PartialReady || r.Verified!=1 || r.VerifiedBytes!=int64(len(data)){t.Fatal(r)}
 	if _,err=db.Exec("INSERT INTO mobile_archives VALUES(?,?,?)",id,camID,name);err!=nil{t.Fatal(err)}
-	if r:=preview();r.Ready || r.Conflicts!=1{t.Fatal(r)}
+	if r:=preview();r.Ready || r.PartialReady || r.Conflicts!=1{t.Fatal(r)}
 	if _,err=db.Exec("DELETE FROM mobile_archives");err!=nil{t.Fatal(err)}
 	extra:=filepath.Join(root,"unindexed.mp4")
 	if err=os.WriteFile(extra,data,0600);err!=nil{t.Fatal(err)}
-	if r:=preview();r.Ready || r.Unindexed!=1{t.Fatal(r)}
+	if r:=preview();r.Ready || !r.PartialReady || r.Unindexed!=1 || r.Verified!=1{t.Fatal(r)}
 	if err=os.Remove(extra);err!=nil{t.Fatal(err)}
 	changed:=append([]byte(nil),data...)
 	changed[len(changed)-1]^=1
 	if err=os.WriteFile(path,changed,0600);err!=nil{t.Fatal(err)}
 	if err=os.Chtimes(path,capture,capture);err!=nil{t.Fatal(err)}
-	if r:=preview();r.Ready || r.Rejected!=1{t.Fatal(r)}
+	if r:=preview();r.Ready || r.PartialReady || r.Rejected!=1{t.Fatal(r)}
 	if got,err:=os.ReadFile(path);err!=nil || !bytes.Equal(got,changed){t.Fatal("preview changed source",err)}
 	if err=os.Remove(path);err!=nil{t.Fatal(err)}
-	if r:=preview();r.Ready || r.Missing!=1{t.Fatal(r)}
+	if r:=preview();r.Ready || r.PartialReady || r.Missing!=1{t.Fatal(r)}
 	var count int
 	if err=db.QueryRow("SELECT COUNT(*) FROM mobile_archives").Scan(&count);err!=nil || count!=0{t.Fatal("preview adopted a file",count,err)}
 }

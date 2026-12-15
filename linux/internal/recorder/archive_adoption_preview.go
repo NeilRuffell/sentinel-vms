@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ type ArchiveAdoptionReport struct {
 	Newest string `json:"newest,omitempty"`
 	Examples []string `json:"examples,omitempty"`
 	Ready bool `json:"ready"`
+	PartialReady bool `json:"partialReady"`
 }
 
 type archiveAdoptionEntry struct {
@@ -112,6 +114,7 @@ func previewArchiveAdoption(ctx context.Context, db *sql.DB, camera, base string
 	seen:=map[string]bool{}
 	var oldest,newest time.Time
 	walked:=0
+	slog.Info("archive adoption preview started", "indexed", report.Indexed)
 	err=filepath.WalkDir(base,func(path string,d fs.DirEntry,walkErr error)error{
 		if walkErr!=nil{return walkErr}
 		if err:=ctx.Err();err!=nil{return err}
@@ -122,6 +125,7 @@ func previewArchiveAdoption(ctx context.Context, db *sql.DB, camera, base string
 		}
 		if !strings.HasSuffix(d.Name(),".mp4"){return nil}
 		walked++
+		if walked%100==0 { slog.Info("archive adoption preview progress", "walked", walked, "verified", report.Verified, "verifiedBytes", report.VerifiedBytes) }
 		if walked>50000{return errors.New("archive preview scan limit exceeded")}
 		rel,err:=filepath.Rel(base,path)
 		if err!=nil{return err}
@@ -163,6 +167,7 @@ func previewArchiveAdoption(ctx context.Context, db *sql.DB, camera, base string
 		if !seen[rel]{report.Missing++;example(rel,"indexed file absent")}
 	}
 	if !oldest.IsZero(){report.Oldest=oldest.UTC().Format(time.RFC3339Nano);report.Newest=newest.UTC().Format(time.RFC3339Nano)}
+	report.PartialReady=report.Verified>0 && report.DiskKnown
 	report.Ready=report.Indexed>0 && report.Verified==report.Indexed && report.Unavailable==0 && report.Unindexed==0 && report.Conflicts==0 && report.Rejected==0 && report.Missing==0 && report.DiskKnown
 	return report,nil
 }
