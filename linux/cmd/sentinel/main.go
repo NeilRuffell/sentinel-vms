@@ -76,6 +76,7 @@ func main() {
 	enroll := flag.String("enroll", "", "recording: one-time enrollment token from Sentinel Admin (first start only)")
 	videoURL := flag.String("video-url", os.Getenv("SENTINEL_VIDEO_URL"), "recording: where the management server reaches this server's video plane (default http://<LAN address>:<listen port>); env SENTINEL_VIDEO_URL")
 	archivePreview := flag.Bool("archive-adoption-preview", false, "verify configured external archive without changing recordings or database; exit after report")
+	archiveApply := flag.Bool("archive-adoption-apply", false, "journal verified external recordings as read-only, without deleting or moving them; exit after report")
 	flag.Parse()
 	exitIfVerifyExport() // verifyexport.go (WAVE8(C))
 	if *showVersion {
@@ -89,10 +90,13 @@ func main() {
 		}
 		return
 	}
-	if *archivePreview {
+	if *archivePreview || *archiveApply {
+		if *archivePreview && *archiveApply { fmt.Fprintln(os.Stderr,"choose preview or apply, not both");os.Exit(1) }
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		report, err := recorder.PreviewArchiveAdoption(ctx, *dataDir, os.Getenv("SENTINEL_EXTERNAL_ARCHIVE_CAMERA"), os.Getenv("SENTINEL_EXTERNAL_ARCHIVE_ROOT"))
+		verify := recorder.PreviewArchiveAdoption
+		if *archiveApply { verify = recorder.AdoptArchive }
+		report, err := verify(ctx, *dataDir, os.Getenv("SENTINEL_EXTERNAL_ARCHIVE_CAMERA"), os.Getenv("SENTINEL_EXTERNAL_ARCHIVE_ROOT"))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "archive preview:", err)
 			os.Exit(1)

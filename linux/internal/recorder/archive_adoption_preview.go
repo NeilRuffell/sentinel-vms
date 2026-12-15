@@ -26,6 +26,7 @@ type ArchiveAdoptionReport struct {
 	Root string `json:"root"`
 	Indexed int `json:"indexed"`
 	Verified int `json:"verified"`
+	Journaled int `json:"journaled,omitempty"`
 	VerifiedBytes int64 `json:"verifiedBytes"`
 	Unavailable int `json:"unavailable"`
 	Unindexed int `json:"unindexed"`
@@ -50,21 +51,27 @@ type archiveAdoptionEntry struct {
 
 // PreviewArchiveAdoption uses a read-only DB connection, never OpenStore
 // or NewStore (which migrate schemas). It starts no recorder or services.
-func PreviewArchiveAdoption(ctx context.Context, dataDir, camera, base string) (ArchiveAdoptionReport,error) {
-	report:=ArchiveAdoptionReport{Camera:camera,Root:base}
+func archiveAdoptionDBPath(dataDir, camera, base string)(string,error){
 	if !cameraIDPattern.MatchString(camera) || !filepath.IsAbs(base) || filepath.Clean(base)!=base || base=="/" {
-		return report,errors.New("invalid camera or archive root")
+		return "",errors.New("invalid camera or archive root")
 	}
 	canonical,err:=filepath.EvalSymlinks(base)
-	if err!=nil || canonical!=base{return report,errors.New("archive root missing or symlinked")}
+	if err!=nil || canonical!=base{return "",errors.New("archive root missing or symlinked")}
 	data,err:=filepath.Abs(dataDir)
-	if err!=nil{return report,err}
+	if err!=nil{return "",err}
 	data,err=filepath.EvalSymlinks(data)
-	if err!=nil{return report,err}
+	if err!=nil{return "",err}
 	if base==data || strings.HasPrefix(base,data+string(filepath.Separator)) || strings.HasPrefix(data,base+string(filepath.Separator)){
-		return report,errors.New("archive root overlaps Sentinel data")
+		return "",errors.New("archive root overlaps Sentinel data")
 	}
-	uri:=url.URL{Scheme:"file",Path:filepath.Join(data,"sentinel.db")}
+	return filepath.Join(data,"sentinel.db"),nil
+}
+
+func PreviewArchiveAdoption(ctx context.Context, dataDir, camera, base string) (ArchiveAdoptionReport,error) {
+	var report ArchiveAdoptionReport
+	path,err:=archiveAdoptionDBPath(dataDir,camera,base)
+	if err!=nil{return report,err}
+	uri:=url.URL{Scheme:"file",Path:path}
 	q:=uri.Query()
 	q.Set("mode","ro")
 	q.Add("_pragma","query_only(1)")
@@ -168,6 +175,7 @@ func previewArchiveAdoption(ctx context.Context, db *sql.DB, camera, base string
 		}
 		if accept!=nil {
 			if err:=accept(p);err!=nil { report.Conflicts++;example(rel,"archive journal refused: "+err.Error());return nil }
+			report.Journaled++
 		}
 		report.Verified++
 		report.VerifiedBytes+=p.size
